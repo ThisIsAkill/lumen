@@ -11,7 +11,7 @@ class Timekeeper;
 // whenever they come up (a KWin script minimizes their windows; websites are
 // recognized by name in browser window titles), notifications are held back
 // (Do Not Disturb) and the countdown shows in the timer badge. Settings →
-// Focus lists the apps and sites. A session survives Lumen restarting.
+// Advanced lists the apps and sites. A session survives Lumen restarting.
 class FocusMode : public Source
 {
     Q_OBJECT

@@ -29,6 +29,13 @@ public:
     // Whether this view shows a preview of the selection beside the list.
     virtual bool hasPreviewPane() const { return false; }
 
+    // A view can offer a filter beside the search field ("All Types",
+    // "Text", "Images"…): the choices, the first being "everything". The
+    // launcher sets the chosen one and asks again.
+    virtual QStringList filterNames() const { return {}; }
+    virtual int filter() const { return 0; }
+    virtual void setFilter(int index) { Q_UNUSED(index); }
+
     // This source's commands that can take any search text, as results
     // that run with `text` (see Library::fallbacks()). Their ids are the
     // commands' own.

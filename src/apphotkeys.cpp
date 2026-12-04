@@ -17,6 +17,27 @@ KConfigGroup config()
     return KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("AppHotkeys"));
 }
 
+KConfigGroup commandConfig()
+{
+    return KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("CommandHotkeys"));
+}
+
+KConfigGroup titleConfig()
+{
+    return KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("CommandHotkeyTitles"));
+}
+
+// What uses `keys` already, other than the action called `own`; empty when
+// they are free.
+QString takenBy(const QKeySequence &keys, const QString &own)
+{
+    const QList<KGlobalShortcutInfo> taken = KGlobalAccel::globalShortcutsByKey(keys);
+    for (const KGlobalShortcutInfo &info : taken)
+        if (info.uniqueName() != own)
+            return info.friendlyName().isEmpty() ? info.uniqueName() : info.friendlyName();
+    return {};
+}
+
 } // namespace
 
 AppHotkeys::AppHotkeys(QObject *parent)
@@ -29,6 +50,66 @@ AppHotkeys::AppHotkeys(QObject *parent)
         if (app && !keys.isEmpty())
             KGlobalAccel::self()->setShortcut(actionFor(app), {keys}, KGlobalAccel::NoAutoloading);
     }
+    const KConfigGroup commands = commandConfig();
+    const KConfigGroup titles = titleConfig();
+    for (const QString &id : commands.keyList()) {
+        const QKeySequence keys(commands.readEntry(id), QKeySequence::PortableText);
+        if (!keys.isEmpty()) {
+            KGlobalAccel::self()->setShortcut(commandAction(id, titles.readEntry(id, id)), {keys}, KGlobalAccel::NoAutoloading);
+            m_commandKeys.insert(id, keys);
+        }
+    }
+}
+
+QAction *AppHotkeys::commandAction(const QString &id, const QString &title)
+{
+    QAction *&action = m_commandActions[id];
+    if (!action) {
+        action = new QAction(title, this);
+        action->setObjectName(QStringLiteral("cmd-") + id);
+        connect(action, &QAction::triggered, this, [this, id, title] { Q_EMIT commandTriggered(id, title); });
+    }
+    return action;
+}
+
+bool AppHotkeys::setCommand(const QString &id, const QString &title, const QKeySequence &keys, QString *conflict)
+{
+    if (keys.isEmpty()) {
+        removeCommand(id);
+        return true;
+    }
+    if (const QString other = takenBy(keys, QStringLiteral("cmd-") + id); !other.isEmpty()) {
+        if (conflict)
+            *conflict = other;
+        return false;
+    }
+    KGlobalAccel::self()->setShortcut(commandAction(id, title), {keys}, KGlobalAccel::NoAutoloading);
+    m_commandKeys.insert(id, keys);
+    KConfigGroup g = commandConfig();
+    g.writeEntry(id, keys.toString(QKeySequence::PortableText));
+    KConfigGroup t = titleConfig();
+    t.writeEntry(id, title);
+    g.sync();
+    return true;
+}
+
+void AppHotkeys::removeCommand(const QString &id)
+{
+    if (QAction *action = m_commandActions.take(id)) {
+        KGlobalAccel::self()->removeAllShortcuts(action);
+        delete action;
+    }
+    m_commandKeys.remove(id);
+    KConfigGroup g = commandConfig();
+    g.deleteEntry(id);
+    KConfigGroup t = titleConfig();
+    t.deleteEntry(id);
+    g.sync();
+}
+
+QKeySequence AppHotkeys::commandKeys(const QString &id) const
+{
+    return m_commandKeys.value(id);
 }
 
 QAction *AppHotkeys::actionFor(const KService::Ptr &app)
@@ -45,13 +126,10 @@ QAction *AppHotkeys::actionFor(const KService::Ptr &app)
 
 bool AppHotkeys::set(const KService::Ptr &app, const QKeySequence &keys, QString *conflict)
 {
-    const QList<KGlobalShortcutInfo> taken = KGlobalAccel::globalShortcutsByKey(keys);
-    for (const KGlobalShortcutInfo &info : taken) {
-        if (info.uniqueName() != QStringLiteral("app-") + app->storageId()) {
-            if (conflict)
-                *conflict = info.friendlyName().isEmpty() ? info.uniqueName() : info.friendlyName();
-            return false;
-        }
+    if (const QString other = takenBy(keys, QStringLiteral("app-") + app->storageId()); !other.isEmpty()) {
+        if (conflict)
+            *conflict = other;
+        return false;
     }
     KGlobalAccel::self()->setShortcut(actionFor(app), {keys}, KGlobalAccel::NoAutoloading);
     KConfigGroup g = config();

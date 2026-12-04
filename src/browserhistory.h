@@ -24,6 +24,8 @@ public:
         QString icon;    // the browser's icon name
         QDateTime last;
         int visits = 0;
+        QString host; // "github.com", worked out once when loading (not per keystroke)
+        QString path; // the start of the address's path, for the subtitle
     };
 
     BrowserHistory(Launcher *launcher, bool view);

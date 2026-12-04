@@ -24,7 +24,9 @@ public:
         GroupRole,   // a Group: rows of a kind that get their own treatment
         FractionRole, // Item::fraction: a bar under the text, or -1
         IdRole,       // Item::id, for rows whose look depends on it (line numbers, stack positions)
-        CaptionRole,  // a caption drawn in a band above the row ("Use “…” with" over the first fallback), or empty
+        CaptionRole,  // a caption drawn in a band above the row ("Use “…” with" over the first fallback, "Today" over a day's first entry), or empty
+        BareIconRole, // Item::bareIcon: the icon without the tile behind it
+        ExpressionRole, // Item::expression: what was typed for the calculator card
     };
 
     // Rows the delegate draws differently from a plain result (see the
@@ -45,6 +47,7 @@ public:
         Calculation, // a past calculation ("calculation:*"): the result over its expression
         Choice,     // a theme or accent ("theme:*", "accent:*"): "Current" as an accent chip
         Fallback,   // a command offered for the text typed ("fallback:*"): quiet rows closing the list
+        Calculator, // the calculation typed (Item::expression set): a two-half card, expression → result
     };
     static Group groupOf(const Item &item);
     // Groups that sit together on the start screen share a section; a
@@ -73,7 +76,8 @@ private:
 };
 
 // The list of results. The selection highlight belongs to the list rather
-// than to the rows: it glides from row to row (and follows a result that
+// than to the rows: a faint rounded tint with the glass's chrome edge on its
+// rim (see Glass). It glides from row to row (and follows a result that
 // moves as the results refine) instead of jumping, and flashes to confirm
 // an action (pulse()). Rows new to the list settle in with a short rise and
 // fade, one shortly after the other, while rows that stay put do not move,
@@ -116,6 +120,7 @@ private:
     void scheduleCapture(); // a fresh picture of the content for the slide, once this event is done
     void captureSlide();
     void paintHighlight(QPainter &p, const QRectF &r) const;
+    QImage edgeLight(const QRectF &r) const; // the chrome edge of the highlight
     QRectF highlightRect(const QModelIndex &index) const;
     QRectF currentHighlight() const; // where it belongs right now, mid-glide included
 
@@ -125,6 +130,11 @@ private:
     QRectF m_drawn;                // where it was painted last
     bool m_highlightShown = false; // painted last time: a glide has somewhere to start from
     Tween m_pulse;
+    // The highlight's edge light, kept while its size and place in the pixel stay.
+    mutable QImage m_edge;
+    mutable QSizeF m_edgeSize;
+    mutable QPointF m_edgeOffset;
+    mutable qint64 m_edgePalette = 0;
 
     // Rows settling in, by result id, with the moment each one started.
     QElapsedTimer m_clock;
@@ -142,10 +152,11 @@ private:
     bool m_captureQueued = false;
 };
 
-// Draws a row: the icon on a faint tile, title, a dimmer subtitle after it,
-// and the kind on the right as a chip (or key caps for an action's
-// shortcut). The list paints the highlight of the selected row (see
-// ResultList) under the row's content.
+// Draws a row: the icon, the title over a smaller, dimmer detail line, and
+// the kind on the right in quiet text (or key caps for an action's
+// shortcut; that it is an app or a command goes unsaid). The selected row sets its title a
+// little heavier and shows "↵" at its right edge. The list paints the
+// highlight of the selected row (see ResultList) under the row's content.
 //
 // Answers, running timers, the next event and the now-playing row sit on
 // an accent-tinted tile; the first three also set their title large over
@@ -161,16 +172,22 @@ private:
 // A program's output lines are set in monospace with a muted line number
 // where the icon would be; a past calculation shows its result over the
 // expression. The fallback commands close the list as quieter rows under a
-// caption band ("Use “text” with"), the only row that is taller than the
-// rest.
+// caption band ("Use “text” with"). A view's rows can be grouped the same
+// way, without header rows: the first row of each section carries its label
+// in a band ("Today", "Yesterday" in the clipboard history).
+//
+// The calculation being typed is a card of its own under a "Calculator"
+// caption: the expression on the left with a chip naming the operation, an
+// arrow, and the result on the right with a chip spelling it in words.
 class ResultDelegate : public QStyledItemDelegate
 {
     Q_OBJECT
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
 
-    static constexpr int RowHeight = 48;
+    static constexpr int RowHeight = 50;
     static constexpr int CaptionBand = 24; // the band over a row with a caption
+    static constexpr int CalculatorCard = 104; // the calculator's card, under its caption
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override;
     QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override;
@@ -183,6 +200,8 @@ private:
                             const QString &subtitle, qreal fraction);
     static void paintForecast(QPainter *p, const QStyleOptionViewItem &option, const QRect &area, const QString &title,
                               const QString &subtitle, const QString &temperatures);
+    static void paintCalculator(QPainter *p, const QStyleOptionViewItem &option, const QRect &card, const QString &expression,
+                                const QString &result, const QString &kind, bool selected);
 };
 
 // Keyboard shortcuts drawn as small key caps: "Ctrl+K" becomes two caps,

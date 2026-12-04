@@ -3,6 +3,12 @@
 A fast, keyboard-driven launcher for KDE Plasma. Press **Meta+Space**, type,
 press **Enter**.
 
+Lumen opens as a glass panel in the upper part of the screen: the search
+field, up to six results and a footer of key hints. With nothing typed it
+lists your timers, favourites, commands and apps, the most used first; the
+panel is as tall as what it lists. Type **>** and a shell line to run it
+(**Enter** out of sight, **Ctrl+Enter** in Konsole).
+
 ![Lumen in the dark theme](docs/lumen-dark.png)
 
 ## What it does
@@ -34,7 +40,7 @@ press **Enter**.
   leave`, `remind me tomorrow at 9 to send the report`. They survive restarts;
   one that came due while Lumen was not running is shown at start-up.
 - **Calendar agenda**: add your calendars' iCal addresses (or .ics files) in
-  Settings → Calendar & Weather; `agenda`, `today`, `meetings` or an event's
+  Settings → Advanced → Calendars; `agenda`, `today`, `meetings` or an event's
   name list what is coming. The next event (within 3 hours) leads the start
   screen, with **Join Meeting** for Meet/Zoom/Teams/Jitsi/Webex links.
 - **Weather**: `weather`, `weather tokyo`, `tokyo weather` — now and the next
@@ -63,14 +69,18 @@ press **Enter**.
 - **Wi-Fi**: `wifi` lists nearby networks; saved ones connect at once, for a
   new secured one Lumen asks for the password (handed to NetworkManager over
   D-Bus, never on a command line).
-- **App hotkeys**: Ctrl+Shift+H on an app, then press keys (e.g. Meta+F): the
+- **Hotkeys**: Ctrl+Shift+H on an app, then press keys (e.g. Meta+F): the
   app comes to the front, starts if it is not running, or minimizes if it is
-  already in front. They also appear in System Settings → Shortcuts → Lumen.
+  already in front. On anything else (a command, a quick link, a snippet, a
+  script) the hotkey runs it. They also appear in System Settings → Shortcuts
+  → Lumen, and in Settings → Extensions.
 
 **Screen, files and system**
 - **Copy Text from Screen** (`ocr`): select an area; Tesseract reads it.
-  Needs language data: `sudo pacman -S tesseract-data-eng` (other languages:
-  lumenrc `[OCR] Languages=eng+deu`).
+  Needs Tesseract and its language data (`tesseract-data-eng` on Arch,
+  `tesseract-ocr-eng` on Debian/Ubuntu, `tesseract-langpack-eng` on Fedora;
+  Lumen shows the right command for your distribution). Other languages:
+  lumenrc `[OCR] Languages=eng+deu`.
 - **QR codes**: `qr TEXT` (or `qr` for the clipboard) makes one (Space to
   view, copy as an image, save to Pictures); **Scan QR Code** reads one from
   the screen and opens a link or copies the text.
@@ -96,7 +106,7 @@ press **Enter**.
   the titlebar (System Settings → Window Decorations → Titlebar Buttons) or the
   Global Menu widget to a panel.
 - **Focus sessions**: `focus` starts one (how long, and a goal). Distracting
-  apps and sites (Settings → Focus) are minimized whenever they come up,
+  apps and sites (Settings → Advanced → Focus) are minimized whenever they come up,
   notifications wait (Do Not Disturb), and the countdown shows in the corner.
 
 **AI**
@@ -106,7 +116,7 @@ press **Enter**.
   Ctrl+Shift+C copies its code. Chats are kept; `chat` lists them.
 - **Summarize Clipboard**, **Explain Clipboard**, **Fix Spelling and Grammar**.
 - **Ask AI** is a fallback: any search can go to the model.
-- Settings → General → AI picks the server and model (the first installed
+- Settings → AI picks the server and model (the first installed
   chat model by default); the model starts loading as soon as you type `ask`.
 
 **Words**
@@ -137,12 +147,17 @@ press **Enter**.
   or until stopped: no sleep and no screen lock meanwhile.
 
 **Software**
-- **Packages**: `install obs` (or **Install Packages**) searches the Arch
-  repositories, the AUR and Flathub together; Enter installs, Ctrl+Backspace
-  removes, and the work runs in the background with its output streaming into
-  the pane beside the list and a notification when it is done (pacman asks
-  for your password through Plasma's dialog; AUR packages are built with yay
-  or paru). **Update Packages** lists what can be updated, with Upgrade All.
+- **Packages**: `install obs` (or **Install Packages**) searches your
+  distribution's repositories (pacman on Arch, apt on Debian/Ubuntu, dnf on
+  Fedora, zypper on openSUSE), on Arch also the AUR, and Flathub together;
+  Enter installs, Ctrl+Backspace removes, and the work runs in the background
+  with its output streaming into the pane beside the list and a notification
+  when it is done (the package manager asks for your password through
+  Plasma's dialog; AUR packages are built with yay or paru). **Update
+  Packages** lists what can be updated, with Upgrade All (on Arch the update
+  list needs `checkupdates` from `pacman-contrib`; openSUSE Tumbleweed
+  upgrades with `zypper dup`). On image-based systems (Fedora Atomic,
+  SteamOS, openSUSE Aeon/Kalpa) it uses Flathub only.
 - **Force Quit Applications**: running apps by name; Enter quits one
   (its windows close as with their close button), Ctrl+Delete forces it.
   `quit kate`, `force quit steam` and **Quit All Apps** work from the search.
@@ -156,6 +171,12 @@ press **Enter**.
   Integration extension (install it in your browser).
 
 **Calculations**
+- A calculation or conversion you type leads the results as a **calculator
+  card**: the expression on the left with what it works out (Product, Sum,
+  Difference, Quotient, Power, Percentage, Conversion…), the answer on the
+  right with its digits grouped and spelled out in words (`1234*4567` →
+  5,635,678, "Five Million Six Hundred Thirty-Five Thousand…"), or with its
+  unit for a conversion. Enter copies the answer.
 - Percentages in words: `15% of 80`, `80 + 15%`, `15% off 80`,
   `12 is what % of 80`, `80 to 92 in %` (KRunner's calculator and unit
   converter do the rest: `3 ft in cm`, `sqrt(2)*pi`).
@@ -167,9 +188,17 @@ press **Enter**.
   search the whole system (`plocate`). Opens on your recently used files. A
   preview of the selected file is shown beside the list.
 - **Clipboard History**: text and images you copied, searchable, pinnable,
-  with a preview. Content that password managers mark secret is never stored.
-  Images are found by the text in them (Tesseract reads them in the
-  background; needs `tesseract-data-eng`).
+  listed under the day they were copied (Today, Yesterday, Monday…; pinned
+  ones first), each with a glyph for what it is: a link, text, a file path,
+  an image, a colour swatch. The **All Types** list beside the search field
+  (Ctrl+F) narrows it to Text, Links, Images, Files or Colours. Beside the
+  list is a preview of the selected entry and, under it, **Information**:
+  the application it was copied from, its content type, its length (or an
+  image's size) and when it was copied. The application is known on Plasma
+  Wayland, once `install.sh` has let KWin tell Lumen which window is in
+  front; otherwise it reads "Unknown". Content that password managers mark
+  secret is never stored. Images are found by the text in them (Tesseract
+  reads them in the background; needs `tesseract-data-eng`).
 - **Paste Stack**: copy several things, then paste them in order with
   Ctrl+Alt+V (a shortcut that exists only while the stack does); Ctrl+Shift+S
   in the clipboard history adds an item.
@@ -196,17 +225,19 @@ press **Enter**.
 - **Snippets expand anywhere**: type `;` and a snippet's keyword in any app
   (`;addr`) and it is replaced by the snippet. This needs the expansion helper
   (see *Snippet expansion* below); the trigger character is set in Settings →
-  Snippets.
+  Advanced.
 - **Quick links**: open a site, search or folder by keyword: with keyword
   `gh`, `gh layer shell` searches GitHub. Each shows its site's icon, can
-  open with a chosen browser or app (Settings → Quick Links → Open with), and
+  open with a chosen browser or app (Settings → Extensions → the link → Open with), and
   **Create Quick Link** starts from the copied address or the page you are
   on. **Add Ready-Made Quick Links** adds YouTube, Maps, Wikipedia, Reddit,
-  Amazon, Stack Overflow, MDN, npm, PyPI, crates.io, the Arch Wiki, AUR,
-  Flathub, ProtonDB and more.
+  Amazon, Stack Overflow, MDN, npm, PyPI, crates.io, the Arch Wiki,
+  Flathub, ProtonDB, your distribution's package search and wiki (the AUR on
+  Arch, Ubuntu Packages and Ask Ubuntu, Fedora Packages, openSUSE Software…)
+  and more. The first-run quick links include your distribution's too.
 - **Shorten URL**: `shorten` (the copied address) or `shorten example.com/…`
   makes an is.gd link and copies it.
-- **Custom commands** (Settings → Commands): shell commands with a name and
+- **Custom commands** (Settings → Extensions → Commands): shell commands with a name and
   keyword; `{query}` becomes the quoted text typed after the keyword. Their
   output can be ignored, shown, copied, pasted, or listed as results.
 - **Arguments**: commands, quick links and snippets that need several values
@@ -215,22 +246,41 @@ press **Enter**.
   them, Enter runs.
 - **Raycast script commands**: scripts written for Raycast
   (github.com/raycast/script-commands) run as they are, from
-  `~/.config/lumen/script-commands/` or folders added in Settings → Commands.
+  `~/.config/lumen/script-commands/` or folders added in Settings → Advanced.
 - **Extensions**: programs in `~/.config/lumen/extensions/` (format below),
   with lists of their own, details, several actions and nested lists.
-- **Fallback commands** (Settings → General): what the search offers for any
+- **Fallback commands** (Settings → Advanced): what the search offers for any
   text, below the results ("Search Files for …", a quick link, a command);
   Ctrl+K → Use as Fallback adds one.
-- **Themes**: System, Light, Dark, Midnight, Paper, Mocha or Forest, with any
+- **Themes**: System, Light, Dark, Midnight, Paper, Mocha, Forest or OLED (true black), with any
   accent colour (Settings → General, or **Lumen Theme**).
-- **Motion**: the card springs open and shrinks away, the selection glides,
+- **Glass and motion**: on Wayland the panel rises from a small capsule at the
+  bottom of the screen on one spring and runs back down into it when it
+  closes. Its rim bends a picture of the screen taken as it opens (through
+  KWin's screenshot interface, which Lumen's desktop entry asks for; without
+  it the glass is plain), and its edge catches the light like a prism. The
+  selection glides,
   views slide in and out, new results settle in. It follows Plasma's
   animation speed (System Settings → Workspace Behavior → General Behavior);
   "instant" turns it all off.
 - **Favourites** (Ctrl+D on a result) appear on the start screen; **aliases**
   (Ctrl+Shift+A) bring up a result with a word of your choice (`ff` →
   Firefox).
-- **Sync folder** (Settings → General): keep snippets, quick links, commands,
+- **Settings** (Ctrl+, in the launcher, `lumen --settings`, or **Lumen
+  Settings**): a window with five tabs. *General*: the shortcut, theme,
+  pasting, clipboard history. *Extensions*: everything Lumen can find, in one
+  table, grouped (Lumen, Window Management, Applications, Quick Links,
+  Snippets, Commands, Script Commands, Extensions) with a search field and
+  filter chips (All, Commands, Scripts, Apps, Quick Links, Extensions). Each
+  row has an **Alias** (click *Add Alias*), a **Hotkey** (click *Record
+  Hotkey*: a global shortcut that runs it) and an **Enabled** box: unticked
+  entries are left out of the search results and the start screen (a group's
+  box turns all of its entries on or off). Selecting a row shows its details
+  on the right, where quick links, snippets and shell commands are edited;
+  **+** adds new ones. *AI*: the Ollama server and model. *Advanced*: sync
+  folder, fallback commands, snippet expansion, script command folders,
+  calendars and weather, focus sessions. *About*.
+- **Sync folder** (Settings → Advanced): keep snippets, quick links, commands,
   favourites, aliases and notes in a folder synced between computers
   (Syncthing, Resilio, Nextcloud); changes from another computer are picked up
   at once.
@@ -240,6 +290,7 @@ press **Enter**.
 | Key | Does |
 | --- | --- |
 | Meta+Space | open / close Lumen (changeable) |
+| > and a command | run it with the shell; Ctrl+Enter runs it in Konsole |
 | ↑ ↓, Page Up/Down | move through results |
 | Enter | run the selected result |
 | Ctrl+Enter | the second action (copy instead of paste, show in folder, …) |
@@ -249,8 +300,10 @@ press **Enter**.
 | Ctrl+K | all actions for the selected result |
 | Ctrl+D | add to / remove from favourites |
 | Ctrl+Shift+A | set an alias |
-| Ctrl+Shift+H | give an app a global hotkey |
-| Ctrl+[ / Ctrl+] | back / forward between views |
+| Ctrl+Shift+H | give an app or a command a global hotkey |
+| Ctrl+[ / Ctrl+] | back / forward between views (the arrow left of the field goes back too) |
+| Ctrl+F | open a view's filter (All Types in the clipboard history) |
+| Ctrl+, | open the settings |
 | Esc | close the preview, the actions, the current view (one level), then Lumen |
 | Backspace in an empty field | back one view |
 | Ctrl+Alt+V | paste the next item of the paste stack (only while there is one) |
@@ -262,6 +315,58 @@ Clipboard History, Search Files, Search Snippets, Search Emoji, Switch Window,
 Search Menu Items, Search Browser Tabs, Paste as Plain Text and Notes can get
 their own global shortcuts (none by default) in System
 Settings → Keyboard → Shortcuts → Lumen.
+
+## Wallpapers
+
+Lumen changes the desktop wallpaper to another picture from a folder
+(`~/Pictures/Wallpapers`, changeable): **when you log in, when the computer
+wakes from sleep, and when you press the Menu key**. Every picture is shown
+once, in a random order, before any comes round again. `Next Wallpaper`,
+`Previous Wallpaper` and `Wallpapers` (a list with previews; `wallpaper <name>`
+finds one directly) do the same from the launcher. The lock screen gets the
+same picture. Settings → Advanced → Wallpapers has the folder, a switch for
+each of the three moments, and the transition; the key is the global shortcut
+“Next Wallpaper” in System Settings → Keyboard → Shortcuts → Lumen (if another
+program already uses the Menu key, Lumen leaves it alone and the shortcut starts
+without a key).
+
+The change is animated, in one of two ways:
+
+- **Outline**, for a wallpaper with a clear subject: the old picture steps
+  back a little, a thin line draws the subject's outline with two pens from
+  the top, the subject fills in from that outline, and the rest of the
+  picture spreads out of it.
+- **Pixel colonies**, for any other: a handful of colonies land at random
+  places and eat through the old picture in crisp 4 px cells, each burning
+  for an instant in the new picture's most vivid colour.
+
+Both are drawn by `lumen-wallfx`, a small program that lives only for the
+length of a change (about two seconds) on a layer between Plasma's desktop and
+your windows, so desktop icons step aside for that moment and nothing of it
+stays in memory afterwards. It draws both pictures exactly as Plasma places
+them (your fill mode, every screen, fractional scaling), and Plasma switches
+underneath while it runs, so there is no seam at either end. With animations
+set to “instant” in System Settings, or the transition set to None, the
+picture simply changes.
+
+**Outlines** need the subject of each wallpaper cut out once, by a neural
+network (BiRefNet, through [rembg](https://github.com/danielgatis/rembg)). Run
+**`Set Up Wallpaper Outlines`** in Lumen: it creates a Python environment in
+`~/.local/share/lumen/wallfx` (rembg, onnxruntime, OpenCV; needs `python3`
+with `venv`, uses `uv` if you have it) and downloads the model, about 1 GB in
+all, showing its progress. From then on Lumen prepares the wallpapers in the
+background, one at a time at the lowest priority (about 8 s of CPU each, never
+during a transition), and keeps the results in `~/.cache/lumen/wallfx`; a
+picture that is not prepared yet, or has no clear subject, gets the colonies.
+Without the setup every wallpaper gets the colonies. In `Wallpapers`, Ctrl+K on
+a picture has “Never Draw Its Outline” for the ones the network gets wrong.
+
+From a script: `qdbus6 io.github.lumen /Wallpapers next` (also `previous`,
+`set PATH`, `current`).
+
+The two transitions, their shader and the maps behind them are ported from
+[pocket-dots](https://github.com/diegoMalagrida/pocket-dots) by
+diegoMalagrida (GPL-3.0).
 
 ## Command line
 
@@ -331,7 +436,7 @@ echo "Hello $1"
 ```
 
 Lumen reads them from `~/.config/lumen/script-commands/` and any folder added
-in Settings → Commands (files named `*.template.*` are skipped, as in Raycast).
+in Settings → Advanced (files named `*.template.*` are skipped, as in Raycast).
 Supported: `title`, `mode` (`silent`: runs with Lumen closed, the last line is
 shown; `compact`: the last line; `fullOutput`: the output view;
 `inline`: the first line under the title, refreshed every `refreshTime`),
@@ -370,12 +475,24 @@ clipboard text back.
 ## Install
 
 ```sh
-./install.sh            # build, install to ~/.local, start with Plasma
+./install.sh                   # install packages, build, install to ~/.local, start with Plasma
+./install.sh --no-recommended  # only what the build needs, no fd/OCR/LibreOffice/...
+./install.sh --no-packages     # don't touch system packages
 ./install.sh --uninstall
 ```
 
+The script installs everything below with your package manager (Arch,
+Debian/Ubuntu, Fedora and openSUSE, and the distributions built on them;
+it asks for sudo; on image-based systems it explains how to build in a
+toolbox instead), adds Flathub if it is missing, fetches
+`linux-quicklook` next to Lumen if it isn't there, and skips a recommended tool
+when you already have it or an alternative (for example `libreoffice-still` or
+PulseAudio). If a package name doesn't exist on your release, it says which and
+carries on; the build then names any library that is still missing.
+
 Needs (Arch package names): `cmake ninja qt6-base qt6-wayland layer-shell-qt
-kio krunner kglobalaccel kxmlgui kconfig solid libxtst zxing-cpp`
+kio krunner kglobalaccel kxmlgui kconfig solid libxtst zxing-cpp
+qt6-declarative qt6-shadertools` (the last two for the wallpaper transitions)
 (Qt's SQLite driver, used for browser history, is part of `qt6-base`) (and
 `libevdev libxkbcommon` for the expansion helper), plus what the
 previewer needs (see `../linux-quicklook/README.md`; Lumen builds the Quick
@@ -403,6 +520,8 @@ Run `./install.sh` again after updating, so KWin sees the new list.
 - `~/.local/share/lumen/usage.json`: what you use most, for ranking
 - `~/.local/share/lumen/timekeeping.json`: running timers and reminders
 - `~/.cache/lumen/calendars/`: cached calendar feeds
+- `~/.local/state/lumen/wallpapers.json`: the current wallpaper and which ones this round has shown
+- `~/.cache/lumen/wallfx/`: outline maps and thumbnails of your wallpapers; `~/.local/share/lumen/wallfx/`: the cut-out's Python environment and model (both can be deleted)
 - `~/.local/share/lumen/calculations.json`: calculator history
 - `~/.config/lumen/script-commands/`: Raycast script commands
 - window layouts and fallback commands are in `library.json` (they sync);
@@ -418,11 +537,26 @@ cmake --build build && cd build && dbus-run-session -- ctest --output-on-failure
 The tests drive the launcher with real key events on a headless display,
 against a temporary home folder; check instant answers, typo matching, time
 parsing, calendar feeds, transforms, generators, QR codes, weather parsing,
-percentages, snippet placeholders, Raycast metadata, browser history files,
-KWin scripts and theme palettes with fixed inputs; serve a fake app menu over
-D-Bus; and run the expansion helper in a test mode that reads key
+percentages, numbers in words, snippet placeholders, Raycast metadata, browser history files,
+KWin scripts and theme palettes with fixed inputs; the wallpaper shuffle bag,
+its triggers, the script Plasma is given, fill-mode geometry and the transition's maps; serve a fake app menu over
+D-Bus; open the settings window and work its Extensions table (aliases,
+enabled boxes, filters, the details pane); and run the expansion helper in a test mode that reads key
 events from standard input instead of keyboards.
 
 ## License
 
 GPL-3.0-or-later: see [LICENSE](LICENSE). The KDE protocol files in `protocols/` keep their own licence (LGPL-2.1-or-later), as stated in each file.
+
+The launcher's look and motion follow the Spotlight of
+[liquid-glass](https://github.com/sudarshanmg/liquid-glass) by sudarshanmg, and
+the light on its glass (`src/glass.cpp`: the refracting rim, the droplet
+highlight and the chrome edge) is based on that project's shaders, Copyright
+(c) 2026 sudarshanmg, used under the MIT licence: see
+[LICENSES/liquid-glass-MIT.txt](LICENSES/liquid-glass-MIT.txt).
+
+The wallpaper transitions (`wallfx/wallfx.frag`, `wallfx/WallFx.qml`, the
+hand-over in `wallfx/main.cpp`, the contagion map in `src/wallpapermaps.cpp`
+and the outline maps in `data/wallfx-cutout.py`) are based on
+[pocket-dots](https://github.com/diegoMalagrida/pocket-dots) by
+diegoMalagrida, used under the GPL-3.0.

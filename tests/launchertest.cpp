@@ -4,6 +4,7 @@
 
 #include "launcher.h"
 #include "library.h"
+#include "settingsdialog.h"
 #include "clipboardhistory.h"
 #include "focusmode.h"
 #include "theme.h"
@@ -27,6 +28,7 @@
 #include <QDBusConnection>
 #include <QDBusMetaType>
 #include <QClipboard>
+#include <QComboBox>
 #include <QDir>
 #include <QLineEdit>
 #include <QListView>
@@ -114,7 +116,8 @@ private:
     Launcher *m_launcher = nullptr;
 
     QLineEdit *search() const { return m_launcher->findChild<QLineEdit *>(); }
-    QListView *list() const { return m_launcher->findChild<QListView *>(); }
+    // The result list (the filter's drop-down is a list view too).
+    QListView *list() const { return m_launcher->findChild<ResultList *>(); }
 
     QStringList titles() const
     {
@@ -281,6 +284,7 @@ private Q_SLOTS:
         m_launcher->hideLauncher();
 
         m_launcher->showWithQuery({});
+        key(Qt::Key_Down); // the bar opens to the start screen
         QTRY_COMPARE(selectedTitle(), QStringLiteral("Search Snippets")); // first on the start screen
         key(Qt::Key_Return);
         QTRY_VERIFY(m_launcher->currentSource()); // it ran: the Snippets view is open
@@ -393,7 +397,7 @@ private Q_SLOTS:
     {
         m_launcher->showWithQuery(QStringLiteral("demo-app"));
         QTRY_COMPARE(selectedTitle(), QStringLiteral("demo-app"));
-        QVERIFY(m_launcher->findChild<QListView *>()->currentIndex().data(ResultModel::SubtitleRole).toString().endsWith(QStringLiteral("feature/login")));
+        QVERIFY(list()->currentIndex().data(ResultModel::SubtitleRole).toString().endsWith(QStringLiteral("feature/login")));
         m_launcher->showWithQuery(QStringLiteral("ssh"));
         QTRY_VERIFY(titles().contains(QStringLiteral("SSH to alpha")));
         QVERIFY(titles().contains(QStringLiteral("SSH to beta")));
@@ -673,6 +677,7 @@ private Q_SLOTS:
         const auto timers = m_launcher->findChild<Timekeeper *>()->timers();
         QVERIFY(std::any_of(timers.cbegin(), timers.cend(), [](const Timekeeper::Timer &t) { return t.label == QStringLiteral("Write the report"); }));
         m_launcher->showWithQuery({});
+        key(Qt::Key_Down);
         QTRY_COMPARE(titles().value(0), QStringLiteral("Focus · 30 min left"));
         m_launcher->setQuery(QStringLiteral("focus"));
         QTRY_COMPARE(selectedTitle(), QStringLiteral("Focus · 30 min left"));
@@ -784,6 +789,195 @@ private Q_SLOTS:
         Theme::apply(QStringLiteral("system"), QStringLiteral("system"));
         QCOMPARE(QGuiApplication::palette(), before);
         QTRY_COMPARE(m_launcher->palette().color(QPalette::Window), before.color(QPalette::Window));
+    }
+
+    // Opened with nothing typed, Lumen lists what there is at once: its
+    // commands and the installed apps, the first row selected. The panel is
+    // as tall as its rows, six at most; Esc closes.
+    void startShowsResultsImmediately()
+    {
+        m_launcher->showWithQuery({});
+        QVERIFY(m_launcher->isVisible());
+        QVERIFY(list()->isVisible());
+        QVERIFY(list()->model()->rowCount() > 6);
+        QVERIFY(titles().contains(QStringLiteral("Clipboard History")));
+        QCOMPARE(list()->currentIndex().row(), 0);
+        QCOMPARE(list()->height(), 6 * ResultDelegate::RowHeight);
+        const int startHeight = m_launcher->height();
+        key(Qt::Key_Down);
+        QCOMPARE(list()->currentIndex().row(), 1);
+        QTest::keyClicks(search(), QStringLiteral("clipbo"));
+        QTRY_COMPARE(selectedTitle(), QStringLiteral("Clipboard History"));
+        // Cleared, the start screen is back.
+        m_launcher->setQuery({});
+        QVERIFY(list()->model()->rowCount() > 6);
+        QCOMPARE(m_launcher->height(), startHeight);
+        // Fewer rows make a shorter panel, here in a view; leaving it
+        // returns to the start screen.
+        m_launcher->showView(QStringLiteral("theme"), QStringLiteral("paper"));
+        QTRY_COMPARE(selectedTitle(), QStringLiteral("Paper"));
+        QVERIFY(list()->model()->rowCount() < 6);
+        QVERIFY(m_launcher->height() < startHeight);
+        key(Qt::Key_Escape);
+        QVERIFY(m_launcher->isVisible());
+        QVERIFY(titles().contains(QStringLiteral("Clipboard History")));
+        QCOMPARE(m_launcher->height(), startHeight);
+        key(Qt::Key_Escape); // and Esc in the main search closes
+        QVERIFY(!m_launcher->isVisible());
+        QVERIFY(!m_launcher->isOpen());
+    }
+
+    // A search that starts with ">" is a shell line: one row to run it,
+    // nothing searched, no fallback commands. Enter runs it out of sight;
+    // Ctrl+Enter is there for a terminal.
+    void runsAShellLine()
+    {
+        QTemporaryDir dir;
+        const QString marker = dir.filePath(QStringLiteral("ran here"));
+        m_launcher->showWithQuery({});
+        QTest::keyClicks(search(), QStringLiteral(">"));
+        QCOMPARE(list()->model()->rowCount(), 0); // nothing to run yet
+        QTest::keyClicks(search(), QStringLiteral(" touch '%1'").arg(marker));
+        QCOMPARE(list()->model()->rowCount(), 1);
+        QCOMPARE(selectedTitle(), QStringLiteral("Run “touch '%1'”").arg(marker));
+        const Item *row = static_cast<ResultModel *>(list()->model())->itemAt(0);
+        QCOMPARE(row->id, QStringLiteral("run:shell"));
+        QCOMPARE(row->actions.size(), 2); // no favourites, aliases or hotkeys for a line
+        QCOMPARE(row->actions.at(1).text, QStringLiteral("Run in Konsole"));
+        QCOMPARE(row->actions.at(1).shortcut, QKeySequence(Qt::CTRL | Qt::Key_Return));
+        // Results of the search before never join it.
+        QTest::qWait(150);
+        QCOMPARE(list()->model()->rowCount(), 1);
+        QVERIFY(!QFile::exists(marker));
+        key(Qt::Key_Return);
+        QVERIFY(!m_launcher->isVisible());
+        QTRY_VERIFY(QFile::exists(marker));
+        // Without the ">" it is a search again.
+        m_launcher->showWithQuery(QStringLiteral("clipbo"));
+        QTRY_COMPARE(selectedTitle(), QStringLiteral("Clipboard History"));
+        m_launcher->hideLauncher();
+    }
+
+    void calculatorCard()
+    {
+        m_launcher->showWithQuery(QStringLiteral("15% of 80"));
+        QTRY_COMPARE(selectedTitle(), QStringLiteral("12"));
+        const QModelIndex first = list()->model()->index(0, 0);
+        QCOMPARE(first.data(ResultModel::GroupRole).toInt(), int(ResultModel::Calculator));
+        QCOMPARE(first.data(ResultModel::ExpressionRole).toString(), QStringLiteral("15% of 80"));
+        QCOMPARE(first.data(ResultModel::CaptionRole).toString(), QStringLiteral("Calculator"));
+        // The card is taller than a row, under its caption.
+        QVERIFY(list()->visualRect(first).height() > 2 * ResultDelegate::RowHeight);
+        m_launcher->hideLauncher();
+    }
+
+    void clipboardTypesFilterAndSource()
+    {
+        ClipboardHistory *history = m_launcher->clipboardHistory();
+        QCOMPARE(ClipboardHistory::classify(QStringLiteral("https://example.org/a?b=c")), ClipboardHistory::Link);
+        QCOMPARE(ClipboardHistory::classify(QStringLiteral("someone+tag@example.org")), ClipboardHistory::Link);
+        QCOMPARE(ClipboardHistory::classify(QStringLiteral("#1e90ff")), ClipboardHistory::Colour);
+        QCOMPARE(ClipboardHistory::classify(QStringLiteral("rgb(30, 144, 255)")), ClipboardHistory::Colour);
+        QCOMPARE(ClipboardHistory::classify(QDir::homePath() + QStringLiteral("/Documents/notes.md")), ClipboardHistory::File);
+        QCOMPARE(ClipboardHistory::classify(QStringLiteral("/no/such/file")), ClipboardHistory::Text);
+        QCOMPARE(ClipboardHistory::classify(QStringLiteral("Hope you're well")), ClipboardHistory::Text);
+
+        // The app in use when something is copied is kept with it.
+        history->setAppProvider([] { return ClipboardHistory::App{QStringLiteral("org.example.editor"), QStringLiteral("Editor"), QStringLiteral("kate")}; });
+        for (const QString &text : {QStringLiteral("plain words to keep"), QStringLiteral("https://example.org/lumen"), QStringLiteral("#ff8800")}) {
+            QGuiApplication::clipboard()->setText(text);
+            QTRY_COMPARE(history->entries().value(0).text, text);
+        }
+        QCOMPARE(history->entries().value(0).type, ClipboardHistory::Colour);
+        QCOMPARE(history->entries().value(0).app.name, QStringLiteral("Editor"));
+        history->setAppProvider({});
+        QGuiApplication::clipboard()->setText(QStringLiteral("from nowhere known"));
+        QTRY_COMPARE(history->entries().value(0).text, QStringLiteral("from nowhere known"));
+        QVERIFY(history->entries().value(0).app.name.isEmpty());
+        // It survives a restart: history.json has it.
+        {
+            ClipboardHistory reloaded;
+            reloaded.setEnabled(false);
+            QCOMPARE(reloaded.entries().value(1).app.id, QStringLiteral("org.example.editor"));
+            QCOMPARE(reloaded.entries().value(1).type, ClipboardHistory::Colour);
+        }
+
+        m_launcher->showView(QStringLiteral("clipboard"), {});
+        QTRY_VERIFY(titles().contains(QStringLiteral("#ff8800")));
+        // Grouped by day without header rows: the first row carries "Today".
+        QCOMPARE(list()->model()->index(0, 0).data(ResultModel::CaptionRole).toString(), QStringLiteral("Today"));
+        QCOMPARE(list()->model()->index(1, 0).data(ResultModel::CaptionRole).toString(), QString());
+        // What the information panel lists for the selected entry.
+        const auto *model = qobject_cast<const ResultModel *>(list()->model());
+        const Item *colour = model->itemAt(int(titles().indexOf(QStringLiteral("#ff8800"))));
+        QCOMPARE(colour->facts.value(0).label, QStringLiteral("Application"));
+        QCOMPARE(colour->facts.value(0).value, QStringLiteral("Editor"));
+        QCOMPARE(colour->facts.value(1).value, QStringLiteral("Colour"));
+        QCOMPARE(colour->facts.value(2).label, QStringLiteral("Characters"));
+        QCOMPARE(colour->facts.value(2).value, QStringLiteral("7"));
+        QVERIFY(colour->facts.last().value.startsWith(QStringLiteral("Today at ")));
+        QCOMPARE(model->itemAt(0)->facts.value(0).value, QStringLiteral("Unknown"));
+
+        // The filter beside the field narrows the list to one type.
+        auto *filter = m_launcher->findChild<QComboBox *>(QStringLiteral("filter"));
+        QVERIFY(filter && filter->isVisible());
+        QCOMPARE(filter->count(), 6);
+        QCOMPARE(filter->itemText(0), QStringLiteral("All Types"));
+        filter->setCurrentIndex(filter->findText(QStringLiteral("Links")));
+        QTRY_COMPARE(titles(), QStringList{QStringLiteral("https://example.org/lumen")});
+        filter->setCurrentIndex(filter->findText(QStringLiteral("Colours")));
+        QTRY_COMPARE(titles(), QStringList{QStringLiteral("#ff8800")});
+        filter->setCurrentIndex(filter->findText(QStringLiteral("Text")));
+        QTRY_VERIFY(titles().contains(QStringLiteral("plain words to keep")));
+        QVERIFY(!titles().contains(QStringLiteral("#ff8800")));
+        QTest::keyClicks(search(), QStringLiteral("nowhere")); // the search applies within the type
+        QTRY_COMPARE(titles(), QStringList{QStringLiteral("from nowhere known")});
+        filter->setCurrentIndex(0);
+        m_launcher->hideLauncher();
+        // The main search has no filter.
+        m_launcher->showWithQuery(QStringLiteral("clipbo"));
+        QVERIFY(!filter->isVisible());
+        m_launcher->hideLauncher();
+    }
+
+    void disabledCommandsAreHidden()
+    {
+        Library *library = m_launcher->library();
+        m_launcher->showWithQuery(QStringLiteral("search emoji"));
+        QTRY_VERIFY(titles().contains(QStringLiteral("Search Emoji")));
+        library->setDisabled(QStringLiteral("lumen:emoji"), true);
+        QTRY_VERIFY(!titles().contains(QStringLiteral("Search Emoji"))); // at once, in the open search
+        m_launcher->setQuery({});
+        key(Qt::Key_Down);
+        QVERIFY(titles().contains(QStringLiteral("Search Snippets")));
+        QVERIFY(!titles().contains(QStringLiteral("Search Emoji"))); // nor on the start screen
+        // An app is turned off by its desktop entry, whoever found it.
+        m_launcher->setQuery(QStringLiteral("konsole"));
+        QTRY_COMPARE(selectedTitle(), QStringLiteral("Konsole"));
+        library->setDisabled(QStringLiteral("app:org.kde.konsole.desktop"), true);
+        QTRY_VERIFY(!titles().contains(QStringLiteral("Konsole")));
+        library->setDisabled(QSet<QString>());
+        QTRY_VERIFY(titles().contains(QStringLiteral("Konsole")));
+        m_launcher->setQuery(QStringLiteral("search emoji"));
+        QTRY_VERIFY(titles().contains(QStringLiteral("Search Emoji")));
+        m_launcher->hideLauncher();
+    }
+
+    void ctrlCommaOpensSettings()
+    {
+        m_launcher->showWithQuery(QStringLiteral("anything"));
+        QVERIFY(!m_launcher->settingsDialog());
+        key(Qt::Key_Comma, Qt::ControlModifier);
+        QVERIFY(m_launcher->settingsDialog());
+        QTRY_VERIFY(m_launcher->settingsDialog()->isVisible());
+        QVERIFY(!m_launcher->isVisible());
+        // From a view as well.
+        m_launcher->settingsDialog()->hide();
+        m_launcher->showView(QStringLiteral("emoji"), {});
+        key(Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(m_launcher->settingsDialog()->isVisible());
+        QVERIFY(!m_launcher->isVisible());
+        m_launcher->settingsDialog()->close();
     }
 
     void windowLayoutsAreFound()

@@ -9,6 +9,7 @@
 #include <KSharedConfig>
 
 #include <QLoggingCategory>
+#include <QTimer>
 
 #include <algorithm>
 
@@ -25,8 +26,8 @@ QString primaryText(const QString &category)
         return QObject::tr("Switch to Window");
     if (category == QLatin1String("System Settings"))
         return QObject::tr("Open Settings");
-    if (category == QLatin1String("Calculator") || category == QLatin1String("Unit Conversion"))
-        return QObject::tr("Copy Result");
+    if (category == QLatin1String("Calculator") || category == QLatin1String("Unit Conversion") || category == QLatin1String("Unit Converter"))
+        return QObject::tr("Copy Answer");
     return QObject::tr("Open");
 }
 
@@ -41,6 +42,10 @@ KRunnerSource::KRunnerSource(Launcher *launcher)
                                            this);
     m_manager->setHistoryEnvironmentIdentifier(QStringLiteral("lumen"));
     connect(m_manager, &KRunner::RunnerManager::matchesChanged, this, &KRunnerSource::convert);
+    // The plugins are loaded by the first search otherwise, which makes the
+    // first key typed after start-up the slowest one. Load them once Lumen
+    // is idle instead.
+    QTimer::singleShot(1500, this, [this] { m_manager->runners(); });
 }
 
 KRunnerSource::~KRunnerSource() = default;

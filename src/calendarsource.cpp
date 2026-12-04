@@ -123,7 +123,7 @@ void CalendarSource::load()
             m_events << Ics::parse(f.readAll(), now.addDays(-1), now.addDays(SearchDays));
     }
     std::sort(m_events.begin(), m_events.end(), [](const Ics::Event &a, const Ics::Event &b) { return a.start < b.start; });
-    if (launcher()->isVisible())
+    if (launcher()->isOpen())
         query(m_query);
 }
 

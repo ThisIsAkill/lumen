@@ -1,4 +1,6 @@
 #include "resultview.h"
+#include "glass.h"
+#include "numberwords.h"
 
 #include <chrome.h>
 
@@ -78,11 +80,20 @@ QVariant ResultModel::data(const QModelIndex &index, int role) const
         return item->fraction;
     case IdRole:
         return item->id;
+    case BareIconRole:
+        return item->bareIcon;
+    case ExpressionRole:
+        return item->expression;
     case CaptionRole: {
-        // The first fallback row carries the caption for all of them.
         const Item *above = itemAt(index.row() - 1);
+        // The first row of a section carries its label.
+        if (!item->section.isEmpty())
+            return !above || above->section != item->section ? item->section : QString();
+        if (groupOf(*item) == Calculator)
+            return tr("Calculator");
+        // The first fallback row carries the caption for all of them.
         if (groupOf(*item) == Fallback && (!above || groupOf(*above) != Fallback))
-            return tr("Use “%1” with").arg(m_searchText);
+            return tr("Use “%1” with…").arg(m_searchText);
         return {};
     }
     default:
@@ -92,6 +103,8 @@ QVariant ResultModel::data(const QModelIndex &index, int role) const
 
 ResultModel::Group ResultModel::groupOf(const Item &item)
 {
+    if (!item.expression.isEmpty())
+        return Calculator;
     if (item.id.startsWith(QLatin1String("answer:")))
         return Answer;
     if (item.id.startsWith(QLatin1String("weather-day:")))
@@ -146,6 +159,7 @@ int ResultModel::sectionOf(Group group)
     case Running:
     case Calculation:
     case Choice:
+    case Calculator:
         break;
     }
     return 0;
@@ -157,13 +171,17 @@ namespace KeyCaps
 {
 namespace
 {
-constexpr int CapPad = 6;   // horizontal padding inside a cap
+constexpr int CapPad = 5;   // horizontal padding inside a cap
 constexpr int CapGap = 3;   // between the caps of one shortcut
-constexpr qreal CapRadius = 4.5;
+constexpr int CapHeight = 18;
+constexpr qreal CapRadius = 6;
 
 QFont capFont(const QFont &base)
 {
-    return Chrome::scaledFont(base, 0.82, QFont::Medium);
+    QFont font = base;
+    font.setPixelSize(11);
+    font.setWeight(QFont::Normal);
+    return font;
 }
 
 // "Ctrl+Return" → "Ctrl", "↵". A trailing "+" is the plus key itself. Of
@@ -180,20 +198,20 @@ QStringList tokens(const QString &allKeys)
         else if (key == QLatin1String("Backspace"))
             key = QStringLiteral("⌫");
         else if (key == QLatin1String("Escape"))
-            key = QStringLiteral("Esc");
+            key = QStringLiteral("esc");
     }
     return out;
 }
 
 int capWidth(const QFontMetrics &fm, const QString &key, int height)
 {
-    return qMax(height + 2, fm.horizontalAdvance(key) + 2 * CapPad);
+    return qMax(height, fm.horizontalAdvance(key) + 2 * CapPad);
 }
 } // namespace
 
-int height(const QFont &base)
+int height(const QFont &)
 {
-    return QFontMetrics(capFont(base)).height() + 5;
+    return CapHeight;
 }
 
 int width(const QFont &base, const QString &keys)
@@ -219,29 +237,23 @@ int draw(QPainter &p, const QRect &rect, const QString &keys, const QPalette &pa
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
     p.setFont(font);
-    // A cap is a light rounded tile with a slightly heavier bottom edge, so
-    // it reads as a key rather than a chip. Pressed, it sinks onto that
-    // edge and takes a wash of the accent.
-    const QColor face = Chrome::mix(dark ? Chrome::withAlpha(Qt::white, 24) : Chrome::withAlpha(Qt::white, 235),
-                                    Chrome::withAlpha(accent, dark ? 120 : 70), pressed);
-    const QColor edge = Chrome::mix(Chrome::withAlpha(palette.color(QPalette::WindowText), dark ? 70 : 60),
-                                    Chrome::withAlpha(accent, dark ? 160 : 120), pressed);
-    const QColor ink = Chrome::mix(Chrome::mix(palette.color(QPalette::WindowText), palette.color(QPalette::Window), 0.1),
-                                   dark ? accent.lighter(135) : accent.darker(130), pressed);
-    const qreal sink = 1.5 * pressed; // how far the cap has gone down
+    // A cap is a faint rounded tile with a hairline around it. Pressed, it
+    // sinks a little and takes a wash of the accent.
+    const QColor ink = palette.color(QPalette::WindowText);
+    const QColor face = Chrome::mix(Chrome::withAlpha(ink, 15), Chrome::withAlpha(accent, dark ? 120 : 70), pressed);
+    const QColor edge = Chrome::mix(Chrome::withAlpha(ink, 20), Chrome::withAlpha(accent, dark ? 160 : 120), pressed);
+    const QColor text = Chrome::mix(Chrome::mutedText(palette), dark ? accent.lighter(135) : accent.darker(130), pressed);
+    const qreal sink = 1.0 * pressed; // how far the cap has gone down
     qreal x = align & Qt::AlignRight ? rect.right() + 1 - total : rect.left();
     const qreal y = rect.top() + (rect.height() - h) / 2.0;
     const QStringList keyList = tokens(keys);
     for (const QString &key : keyList) {
         const int w = capWidth(fm, key, h);
-        const QRectF cap(x + 0.5, y + 0.5 + sink, w - 1, h - 2);
-        p.setPen(Qt::NoPen);
-        p.setBrush(edge);
-        p.drawRoundedRect(cap.translated(0, 1.5 - sink), CapRadius, CapRadius);
+        const QRectF cap(x + 0.5, y + 0.5 + sink, w - 1, h - 1);
         p.setPen(QPen(edge, 1.0));
         p.setBrush(face);
         p.drawRoundedRect(cap, CapRadius, CapRadius);
-        p.setPen(ink);
+        p.setPen(text);
         p.drawText(cap, Qt::AlignCenter, key);
         x += w + CapGap;
     }
@@ -254,11 +266,15 @@ int draw(QPainter &p, const QRect &rect, const QString &keys, const QPalette &pa
 
 namespace
 {
-constexpr int RowInset = 6;      // row highlight to list edge
-constexpr int RowRadius = 9;
-constexpr int IconTile = 34;     // the faint tile behind the icon
-constexpr int IconSize = 24;
-constexpr int MarkerWidth = 3;   // accent bar on the selected row
+constexpr int RowInset = 8;      // row highlight to list edge
+constexpr int RowRadius = 14;
+constexpr int IconTile = 34;     // the accent tile behind a card's icon
+constexpr int IconSize = 28;
+constexpr int IconInset = 12;    // row highlight to the icon
+constexpr int TextGap = 14;      // the icon to the text
+constexpr int EdgeInset = 14;    // the row highlight to the "↵" at its right
+constexpr int EnterRoom = 24;    // kept for that "↵", so the kind does not shift when a row is selected
+constexpr qreal EdgeLight = 0.35; // the highlight's chrome edge
 constexpr qreal BadgeRadius = 7; // the star or playing badge on a tile's corner
 constexpr int BarHeight = 3;     // the fraction bar under a card's text
 constexpr int BarWidth = 140;
@@ -347,15 +363,18 @@ void drawGroupDivider(QPainter *p, const QRect &row, const QPalette &pal)
     p->drawLine(QPointF(row.left() + RowInset + CaptionInset, y), QPointF(row.right() - RowInset - CaptionInset + 1, y));
 }
 
-// The band over the first fallback row: a hairline like a section divider
-// with the caption under it in small muted text, so the rows below read
-// as "Use “text” with …" without a header row in the model.
-void drawCaptionBand(QPainter *p, const QRect &band, const QString &caption, const QStyleOptionViewItem &option)
+// The band over the first row of a group: the caption in small muted text,
+// so the rows below read as "Use “text” with …" or "Today" without a header
+// row in the model. The fallbacks' band is ruled off from the results above
+// with a hairline, like a section divider.
+void drawCaptionBand(QPainter *p, const QRect &band, const QString &caption, const QStyleOptionViewItem &option, bool ruled)
 {
     const QPalette &pal = option.palette;
-    p->setPen(Chrome::withAlpha(pal.color(QPalette::WindowText), Chrome::isDark(pal) ? 48 : 34));
-    const qreal y = band.top() + 1.5;
-    p->drawLine(QPointF(band.left() + RowInset + CaptionInset, y), QPointF(band.right() - RowInset - CaptionInset + 1, y));
+    if (ruled) {
+        p->setPen(Chrome::withAlpha(pal.color(QPalette::WindowText), Chrome::isDark(pal) ? 48 : 34));
+        const qreal y = band.top() + 1.5;
+        p->drawLine(QPointF(band.left() + RowInset + CaptionInset, y), QPointF(band.right() - RowInset - CaptionInset + 1, y));
+    }
     const QFont font = Chrome::scaledFont(option.font, 0.84, QFont::DemiBold);
     p->setFont(font);
     p->setPen(Chrome::mutedText(pal));
@@ -438,12 +457,26 @@ int drawAccentChip(QPainter *p, const QRect &area, const QString &text, const QP
     p->drawText(chip, Qt::AlignCenter, text);
     return w;
 }
+QFont pixelFont(const QFont &base, int pixels, QFont::Weight weight = QFont::Normal)
+{
+    QFont font = base;
+    font.setPixelSize(pixels);
+    font.setWeight(weight);
+    return font;
+}
+
+QColor faded(QColor colour, qreal alpha)
+{
+    colour.setAlphaF(float(colour.alphaF() * alpha));
+    return colour;
+}
 } // namespace
 
 QSize ResultDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const
 {
     const bool captioned = !index.data(ResultModel::CaptionRole).toString().isEmpty();
-    return {option.rect.width(), RowHeight + (captioned ? CaptionBand : 0)};
+    const bool calculator = index.data(ResultModel::GroupRole).toInt() == ResultModel::Calculator;
+    return {option.rect.width(), (calculator ? CalculatorCard : RowHeight) + (captioned ? CaptionBand : 0)};
 }
 
 void ResultDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const
@@ -464,7 +497,14 @@ void ResultDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, cons
     QRect itemRect = option.rect;
     if (const QString caption = index.data(ResultModel::CaptionRole).toString(); !caption.isEmpty()) {
         p->setFont(option.font);
-        drawCaptionBand(p, QRect(itemRect.left(), itemRect.top(), itemRect.width(), CaptionBand), caption, option);
+        QStyleOptionViewItem band = option;
+        band.palette = pal; // the list's own palette is blanked by its style sheet
+        // The fallbacks are ruled off from the results above them, but not
+        // from the calculator's card, which is border enough.
+        const QModelIndex above = index.sibling(index.row() - 1, 0);
+        const bool ruled = group == ResultModel::Fallback && above.isValid()
+            && above.data(ResultModel::GroupRole).toInt() != ResultModel::Calculator;
+        drawCaptionBand(p, QRect(itemRect.left(), itemRect.top(), itemRect.width(), CaptionBand), caption, band, ruled);
         itemRect.setTop(itemRect.top() + CaptionBand);
     }
     const QRect r = itemRect.adjusted(RowInset, 1, -RowInset, -1);
@@ -479,9 +519,18 @@ void ResultDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, cons
         }
     }
 
+    if (group == ResultModel::Calculator) {
+        QStyleOptionViewItem card = option;
+        card.palette = pal;
+        paintCalculator(p, card, r, index.data(ResultModel::ExpressionRole).toString(), index.data(Qt::DisplayRole).toString(),
+                        index.data(ResultModel::KindRole).toString(), selected);
+        p->restore();
+        return;
+    }
+
     if (!selected && option.state & QStyle::State_MouseOver) {
         p->setPen(Qt::NoPen);
-        p->setBrush(Chrome::withAlpha(pal.color(QPalette::WindowText), dark ? 14 : 10));
+        p->setBrush(Chrome::withAlpha(pal.color(QPalette::WindowText), 10));
         p->drawRoundedRect(r, RowRadius, RowRadius);
     }
 
@@ -493,16 +542,17 @@ void ResultDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, cons
     if (section && below.isValid() && ResultModel::sectionOf(ResultModel::Group(below.data(ResultModel::GroupRole).toInt())) != section)
         drawGroupDivider(p, option.rect, pal);
 
-    // Icon on a faint rounded tile, so line icons and app icons sit on the
-    // same footprint. Cards (answers, timers, events, now playing, the
-    // focus session, the paste stack) get the accent tint, as does the
-    // spinner of a running program; a forecast row shows its weather icon
-    // bare, so the days sit quietly under the weather card, and an output
-    // line has its number there instead.
+    // The icon stands by itself. Cards (answers, timers, events, now
+    // playing, the focus session, the paste stack) put it on an
+    // accent-tinted tile, as does the spinner of a running program; a
+    // forecast row shows its weather icon smaller, so the days sit quietly
+    // under the weather card, and an output line has its number there
+    // instead.
     const bool card = group == ResultModel::Answer || group == ResultModel::Timer || group == ResultModel::Event
         || group == ResultModel::Focus || group == ResultModel::Stack;
     const bool featured = card || group == ResultModel::NowPlaying || group == ResultModel::Running;
-    const QRect tile(r.left() + 12, r.center().y() - IconTile / 2 + 1, IconTile, IconTile);
+    const QRect slot(r.left() + IconInset, r.center().y() - IconSize / 2 + 1, IconSize, IconSize);
+    const QRect tile = slot.adjusted(-(IconTile - IconSize) / 2, -(IconTile - IconSize) / 2, (IconTile - IconSize) / 2, (IconTile - IconSize) / 2);
     p->setFont(option.font);
     if (group == ResultModel::Forecast) {
         const QRect iconRect(tile.center().x() - ForecastIcon / 2 + 1, tile.center().y() - ForecastIcon / 2 + 1, ForecastIcon, ForecastIcon);
@@ -510,17 +560,15 @@ void ResultDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, cons
     } else if (group == ResultModel::OutputLine) {
         drawLineNumber(p, tile, id.section(u':', 1).toInt() + 1, pal);
     } else {
-        const bool quiet = group == ResultModel::Fallback;
-        p->setPen(featured ? QPen(Chrome::withAlpha(accent, dark ? 90 : 70), 1.0) : QPen(Qt::NoPen));
-        p->setBrush(featured ? Chrome::withAlpha(accent, dark ? 50 : 32)
-                             : Chrome::withAlpha(pal.color(QPalette::WindowText), quiet ? (dark ? 10 : 6) : (dark ? 16 : 9)));
-        p->drawRoundedRect(featured ? QRectF(tile).adjusted(0.5, 0.5, -0.5, -0.5) : QRectF(tile), 9, 9);
-        if (group == ResultModel::Running) {
-            drawSpinner(p, tile, pal);
-        } else {
-            const QRect iconRect(tile.center().x() - IconSize / 2 + 1, tile.center().y() - IconSize / 2 + 1, IconSize, IconSize);
-            index.data(Qt::DecorationRole).value<QIcon>().paint(p, iconRect);
+        if (featured) {
+            p->setPen(QPen(Chrome::withAlpha(accent, dark ? 90 : 70), 1.0));
+            p->setBrush(Chrome::withAlpha(accent, dark ? 50 : 32));
+            p->drawRoundedRect(QRectF(tile).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
         }
+        if (group == ResultModel::Running)
+            drawSpinner(p, tile, pal);
+        else
+            index.data(Qt::DecorationRole).value<QIcon>().paint(p, featured ? slot.adjusted(3, 3, -3, -3) : slot);
     }
     if (group == ResultModel::Favourite || group == ResultModel::NowPlaying || group == ResultModel::Timer || group == ResultModel::Event
         || group == ResultModel::Focus || group == ResultModel::Stack)
@@ -528,31 +576,41 @@ void ResultDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, cons
     else if (group == ResultModel::StackEntry)
         drawNumberBadge(p, tile, id.section(u':', 1).toInt() + 1, pal);
 
-    // Kind on the right: key caps for a shortcut, otherwise a chip; an
-    // accent chip for the imminent ("In 5 min") and the current theme. A
-    // forecast row's kind is its high and low, drawn with the row itself;
-    // a fallback row's is said by the caption above the group.
+    // Kind on the right: key caps for a shortcut, otherwise quiet text; an
+    // accent chip for the imminent ("In 5 min") and the current theme. That
+    // something is an app or one of Lumen's commands goes unsaid. A forecast row's
+    // kind is its high and low, drawn with the row itself; a fallback row's
+    // is said by the caption above the group. The selected row shows what
+    // Enter is for at its right edge.
     const QString kind = index.data(ResultModel::KindRole).toString();
     const bool keyKind = index.data(ResultModel::KeyKindRole).toBool();
     int kindWidth = 0;
-    const int kindRight = r.right() - 10;
-    if (group == ResultModel::Forecast || group == ResultModel::Fallback) {
+    const int kindRight = r.right() - EdgeInset - (keyKind ? 0 : EnterRoom);
+    if (selected && !keyKind) {
+        p->setFont(pixelFont(option.font, 14));
+        p->setPen(faded(Chrome::mutedText(pal), 0.8));
+        p->drawText(QRect(r.right() - EdgeInset - EnterRoom, r.top(), EnterRoom, r.height()), Qt::AlignVCenter | Qt::AlignRight, QStringLiteral("↵"));
+        p->setFont(option.font);
+    }
+    if (group == ResultModel::Forecast || group == ResultModel::Fallback || kind == tr("Applications") || kind == tr("Command")) {
         // drawn below, or not at all
     } else if (!kind.isEmpty() && keyKind) {
         kindWidth = KeyCaps::draw(*p, QRect(r.left(), r.top(), kindRight - r.left() + 1, r.height()), kind, pal, Qt::AlignRight);
     } else if (!kind.isEmpty() && (group == ResultModel::Event || group == ResultModel::Choice)) {
         kindWidth = drawAccentChip(p, QRect(r.left(), r.top(), kindRight - r.left() + 1, r.height()), kind, pal, selected);
     } else if (!kind.isEmpty()) {
-        const int chipH = Chrome::chipHeight(option.font);
-        const QFontMetrics chipFm(Chrome::scaledFont(option.font, 0.86));
-        const QRect chipArea(r.left(), r.center().y() - chipH / 2 + 1, kindRight - r.left() + 1, chipH);
-        const QString shown = chipFm.elidedText(kind, Qt::ElideRight, r.width() / 3);
-        Chrome::drawChips(*p, chipArea, {shown}, pal, Qt::AlignRight);
-        kindWidth = chipFm.horizontalAdvance(shown) + 14;
+        const QFont kindFont = pixelFont(option.font, 12);
+        const QFontMetrics kindFm(kindFont);
+        const QString shown = kindFm.elidedText(kind, Qt::ElideRight, r.width() / 3);
+        kindWidth = kindFm.horizontalAdvance(shown);
+        p->setFont(kindFont);
+        p->setPen(faded(Chrome::mutedText(pal), 0.75));
+        p->drawText(QRect(kindRight + 1 - kindWidth, r.top(), kindWidth, r.height()), Qt::AlignVCenter | Qt::AlignRight, shown);
+        p->setFont(option.font);
     }
 
-    const int x = tile.right() + 13;
-    const int textRight = kindRight - kindWidth - 14;
+    const int x = slot.right() + 1 + TextGap;
+    const int textRight = kindRight - kindWidth - 12;
     const QString title = index.data(Qt::DisplayRole).toString();
     const QString subtitle = index.data(ResultModel::SubtitleRole).toString();
     const QRect textArea(x, r.top(), textRight - x, r.height());
@@ -569,27 +627,32 @@ void ResultDelegate::paint(QPainter *p, const QStyleOptionViewItem &option, cons
     p->restore();
 }
 
-// Title in medium weight with the dimmer subtitle after it on one line. A
-// quiet row (a fallback) sets its title in the regular weight, a little
+// The title over its detail: 15 px over 12 px, the title a little heavier
+// and at full strength on the selected row. Without a detail the title
+// stands alone in the middle. A quiet row (a fallback) keeps its title
 // muted, so the results proper stay in front.
 void ResultDelegate::paintTitle(QPainter *p, const QStyleOptionViewItem &option, const QRect &area, const QString &title,
                                 const QString &subtitle, bool quiet)
 {
-    const QFont titleFont = Chrome::scaledFont(option.font, 1.0, quiet ? QFont::Normal : QFont::Medium);
+    const bool selected = option.state & QStyle::State_Selected;
+    const QFont titleFont = pixelFont(option.font, 15, selected && !quiet ? QFont::Medium : QFont::Normal);
+    const QFont subFont = pixelFont(option.font, 12);
     const QFontMetrics titleFm(titleFont);
-    const QString shown = titleFm.elidedText(title, Qt::ElideRight, qMax(0, area.width()));
+    const QFontMetrics subFm(subFont);
+    const int titleH = titleFm.height();
+    const int subH = subtitle.isEmpty() ? 0 : subFm.height() + 1;
+    int y = area.top() + (area.height() - titleH - subH) / 2;
+    const QColor ink = option.palette.color(QPalette::WindowText);
     p->setFont(titleFont);
-    p->setPen(quiet ? Chrome::mix(option.palette.color(QPalette::Text), option.palette.color(QPalette::Base), 0.22)
-                    : option.palette.color(QPalette::Text));
-    p->drawText(area, Qt::AlignVCenter | Qt::AlignLeft, shown);
-    const int x = area.left() + titleFm.horizontalAdvance(shown) + 10;
-    if (!subtitle.isEmpty() && x < area.right() - 30) {
-        const QFont subFont = Chrome::scaledFont(option.font, 0.94);
-        const QFontMetrics fm(subFont);
+    p->setPen(faded(ink, quiet ? 0.7 : selected ? 1.0 : 0.86));
+    p->drawText(QRect(area.left(), y, area.width(), titleH), Qt::AlignVCenter | Qt::AlignLeft,
+                titleFm.elidedText(title, Qt::ElideRight, qMax(0, area.width())));
+    if (subH) {
+        y += titleH + 1;
         p->setFont(subFont);
-        p->setPen(Chrome::mutedText(option.palette));
-        p->drawText(QRect(x, area.top(), area.right() - x, area.height()), Qt::AlignVCenter | Qt::AlignLeft,
-                    fm.elidedText(subtitle, Qt::ElideRight, area.right() - x));
+        p->setPen(faded(Chrome::mutedText(option.palette), 0.8));
+        p->drawText(QRect(area.left(), y, area.width(), subFm.height()), Qt::AlignVCenter | Qt::AlignLeft,
+                    subFm.elidedText(subtitle, Qt::ElideRight, qMax(0, area.width())));
     }
 }
 
@@ -612,9 +675,9 @@ void ResultDelegate::paintLine(QPainter *p, const QStyleOptionViewItem &option, 
 void ResultDelegate::paintAnswer(QPainter *p, const QStyleOptionViewItem &option, const QRect &area, const QString &title,
                                  const QString &subtitle, qreal fraction)
 {
-    QFont titleFont = Chrome::scaledFont(option.font, 1.18, QFont::DemiBold);
+    QFont titleFont = pixelFont(option.font, 16, QFont::DemiBold);
     titleFont.setFeature(QFont::Tag("tnum"), 1); // a countdown keeps its width from second to second
-    const QFont subFont = Chrome::scaledFont(option.font, 0.88);
+    const QFont subFont = pixelFont(option.font, 12);
     const QFontMetrics titleFm(titleFont);
     const QFontMetrics subFm(subFont);
     const bool bar = fraction >= 0;
@@ -623,7 +686,7 @@ void ResultDelegate::paintAnswer(QPainter *p, const QStyleOptionViewItem &option
     const int barH = bar ? BarHeight + 3 : 0; // with its gap above
     int y = area.top() + (area.height() - titleH - subH - barH) / 2;
     p->setFont(titleFont);
-    p->setPen(option.palette.color(QPalette::Text));
+    p->setPen(option.palette.color(QPalette::WindowText));
     p->drawText(QRect(area.left(), y, area.width(), titleH), Qt::AlignVCenter | Qt::AlignLeft,
                 titleFm.elidedText(title, Qt::ElideRight, area.width()));
     y += titleH;
@@ -660,6 +723,78 @@ void ResultDelegate::paintForecast(QPainter *p, const QStyleOptionViewItem &opti
     p->setPen(option.palette.color(QPalette::Text));
     p->drawText(QRect(x, area.top(), highW, area.height()), Qt::AlignVCenter | Qt::AlignLeft, high);
     paintTitle(p, option, QRect(area.left(), area.top(), x - 14 - area.left(), area.height()), title, subtitle);
+}
+
+// The calculator: one card in two halves. The expression as typed sits on
+// the left over a chip naming what it works out ("Product"), an arrow
+// crosses the seam, and the result sits on the right, its digits grouped,
+// over a chip that spells it out in words (or names the unit of a
+// conversion). The selected card is tinted by the list's highlight; left
+// alone it rests on a faint tile.
+void ResultDelegate::paintCalculator(QPainter *p, const QStyleOptionViewItem &option, const QRect &card, const QString &expression,
+                                     const QString &result, const QString &kind, bool selected)
+{
+    const QPalette &pal = option.palette;
+    const bool dark = Chrome::isDark(pal);
+    const QColor ink = pal.color(QPalette::Text);
+    if (!selected) {
+        p->setPen(QPen(Chrome::withAlpha(pal.color(QPalette::WindowText), dark ? 22 : 16), 1.0));
+        p->setBrush(Chrome::withAlpha(pal.color(QPalette::WindowText), dark ? 16 : 9));
+        p->drawRoundedRect(QRectF(card).adjusted(0.5, 0.5, -0.5, -0.5), RowRadius, RowRadius);
+    }
+
+    // The seam, broken where the arrow crosses it.
+    const QPointF centre = QRectF(card).center();
+    const qreal arrowHalf = 9;
+    p->setPen(QPen(Chrome::withAlpha(pal.color(QPalette::WindowText), dark ? 34 : 26), 1.0));
+    p->drawLine(QPointF(centre.x(), card.top() + 1), QPointF(centre.x(), centre.y() - arrowHalf - 8));
+    p->drawLine(QPointF(centre.x(), centre.y() + arrowHalf + 8), QPointF(centre.x(), card.bottom()));
+    p->setPen(QPen(Chrome::mix(ink, pal.color(QPalette::Base), 0.2), 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p->drawLine(centre + QPointF(-arrowHalf, 0), centre + QPointF(arrowHalf, 0));
+    p->drawPolyline(QPolygonF{centre + QPointF(arrowHalf - 5, -5), centre + QPointF(arrowHalf, 0), centre + QPointF(arrowHalf - 5, 5)});
+
+    // What each half says.
+    const NumberWords::Parts parts = NumberWords::split(result);
+    const bool conversion = kind.startsWith(QLatin1String("Unit"));
+    const QString operation = conversion ? tr("Conversion") : NumberWords::operationName(expression);
+    QString figure = result, spelled;
+    if (!parts.number.isEmpty()) {
+        figure = NumberWords::grouped(parts.number);
+        if (parts.rest.isEmpty()) {
+            spelled = NumberWords::numberToWords(parts.number);
+        } else {
+            // A quantity: the unit goes on the chip.
+            spelled = parts.rest;
+            spelled[0] = spelled.at(0).toUpper();
+        }
+    }
+
+    QFont large = Chrome::scaledFont(option.font, 1.7, QFont::DemiBold);
+    large.setFeature(QFont::Tag("tnum"), 1);
+    const QFontMetrics largeFm(large);
+    const QFont chipFont = Chrome::scaledFont(option.font, 0.86);
+    const QFontMetrics chipFm(chipFont);
+    const int chipH = Chrome::chipHeight(option.font);
+    const int gutter = int(arrowHalf) + 18; // each half keeps clear of the arrow
+    const int textH = largeFm.height();
+    const int blockH = textH + 10 + chipH;
+    const int top = card.top() + (card.height() - blockH) / 2;
+    auto half = [&](const QRect &area, const QString &text, const QString &chip, Qt::TextElideMode elide) {
+        p->setFont(large);
+        p->setPen(ink);
+        p->drawText(QRect(area.left(), chip.isEmpty() ? area.top() + (area.height() - textH) / 2 : top, area.width(), textH),
+                    Qt::AlignCenter, largeFm.elidedText(text, elide, area.width()));
+        if (!chip.isEmpty()) {
+            p->setFont(option.font);
+            const QString shown = chipFm.elidedText(chip, Qt::ElideRight, area.width() - 16);
+            Chrome::drawChips(*p, QRect(area.left(), top + textH + 10, area.width(), chipH), {shown}, pal, Qt::AlignHCenter);
+        }
+    };
+    const int pad = 14;
+    half(QRect(card.left() + pad, card.top(), int(centre.x()) - gutter - card.left() - pad, card.height()), expression.simplified(), operation,
+         Qt::ElideMiddle);
+    half(QRect(int(centre.x()) + gutter, card.top(), card.right() - pad - int(centre.x()) - gutter, card.height()), figure, spelled,
+         Qt::ElideRight);
 }
 
 // -------------------------------------------------------------------- list
@@ -859,25 +994,47 @@ void ResultList::hideEvent(QHideEvent *event)
     m_highlightShown = false;
 }
 
-// The selected row's highlight: an accent-tinted fill with a hairline of
-// the accent around it and a short solid accent bar on its left edge. A
-// pulse deepens the tint for a moment.
+// The chrome edge of a highlight of this size, at this place within its
+// pixel: the glass's prismatic rim, small.
+QImage ResultList::edgeLight(const QRectF &r) const
+{
+    const QPalette pal = QGuiApplication::palette();
+    const QPointF offset(r.x() - std::floor(r.x()), r.y() - std::floor(r.y()));
+    if (m_edge.isNull() || m_edgeSize != r.size() || m_edgeOffset != offset || m_edgePalette != pal.cacheKey()
+        || m_edge.devicePixelRatio() != devicePixelRatioF()) {
+        const bool dark = Chrome::isDark(pal);
+        Glass::Rim rim;
+        rim.size = r.size();
+        rim.radius = RowRadius;
+        rim.scale = devicePixelRatioF();
+        rim.offset = offset;
+        rim.chrome = EdgeLight * (dark ? 1.0 : 0.6);
+        rim.bandScale = 0.5;
+        rim.bloomOut = dark;
+        m_edge = Glass::render(rim);
+        m_edgeSize = r.size();
+        m_edgeOffset = offset;
+        m_edgePalette = pal.cacheKey();
+    }
+    return m_edge;
+}
+
+// The selected row's highlight: a faint tint of the text colour with a
+// hairline of the same around it, and the chrome edge on its rim. A pulse
+// washes it with the accent for a moment.
 void ResultList::paintHighlight(QPainter &p, const QRectF &r) const
 {
     const QPalette pal = QGuiApplication::palette();
     const bool dark = Chrome::isDark(pal);
     const QColor accent = pal.color(QPalette::Highlight);
+    const QColor ink = pal.color(QPalette::WindowText);
     const qreal pulse = m_pulse.isRunning() ? m_pulse.value() : 0;
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(Chrome::withAlpha(accent, qRound(Motion::lerp(dark ? 110 : 90, 220, pulse))), 1.0));
-    p.setBrush(Chrome::withAlpha(accent, qRound(Motion::lerp(dark ? 64 : 44, dark ? 150 : 110, pulse))));
+    p.setPen(QPen(Chrome::mix(Chrome::withAlpha(ink, 18), Chrome::withAlpha(accent, 220), pulse), 1.0));
+    p.setBrush(Chrome::mix(Chrome::withAlpha(ink, dark ? 18 : 15), Chrome::withAlpha(accent, dark ? 150 : 110), pulse));
     p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), RowRadius, RowRadius);
-    p.setPen(Qt::NoPen);
-    p.setBrush(accent);
-    const qreal markerHeight = r.height() - 18;
-    p.drawRoundedRect(QRectF(r.left() + 5, r.center().y() - markerHeight / 2.0 + 0.5, MarkerWidth, markerHeight), MarkerWidth / 2.0,
-                      MarkerWidth / 2.0);
+    Glass::draw(p, r.topLeft(), edgeLight(r));
     p.restore();
 }
 

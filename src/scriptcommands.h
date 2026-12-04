@@ -43,7 +43,7 @@ struct ScriptCommand {
 
 // Script commands as results. They are found in the folders listed in
 // lumenrc [ScriptCommands] Folders (~/.config/lumen/script-commands by
-// default; Settings → Commands), which are watched for changes.
+// default; Settings → Advanced), which are watched for changes.
 class ScriptCommandSource : public Source
 {
     Q_OBJECT
@@ -57,6 +57,9 @@ public:
     static QString defaultFolder();
     static QStringList folders();
     static void setFolders(const QStringList &folders);
+    // Every script command in those folders, read from disk (for the
+    // settings' list; the source keeps its own, watched copy).
+    static QList<ScriptCommand> listCommands();
 
 private:
     void scan();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "distro.h"
 #include "source.h"
 
 #include <QDateTime>
@@ -13,12 +14,12 @@ class QNetworkAccessManager;
 class QNetworkReply;
 
 // Installing software the way Raycast's Homebrew extension does: search the
-// Arch repositories (pacman), the AUR (its web search; installed with yay
-// or paru) and Flathub together, then install, remove or update with Enter.
-// The work runs in the background, one job at a time; the selected
-// package's output streams into the pane beside the list, and a
-// notification says when it is done. Root rights come from Plasma's
-// password dialog (pkexec).
+// distribution's repositories (pacman, apt, dnf or zypper), on Arch the AUR
+// (its web search; installed with yay or paru), and Flathub together, then
+// install, remove or update with Enter. The work runs in the background, one
+// job at a time; the selected package's output streams into the pane beside
+// the list, and a notification says when it is done. Root rights come from
+// Plasma's password dialog (pkexec).
 class PackageManager : public QObject
 {
     Q_OBJECT
@@ -26,10 +27,10 @@ public:
     enum Origin { Repo, Aur, Flatpak };
     struct Package {
         Origin origin = Repo;
-        QString name;        // pacman/AUR name, or the Flatpak application id
+        QString name;        // the distribution's or AUR package name, or the Flatpak application id
         QString title;       // what is shown (Flatpak: the app's name)
-        QString version;
-        QString repo;        // "extra", "cachyos", "aur", "flathub"
+        QString version;     // empty when the search doesn't say (apt, dnf)
+        QString repo;        // "extra", "updates", "aur", "flathub"; empty when the search doesn't say
         QString description;
         QString installedVersion; // empty when not installed
         int votes = -1;      // AUR
@@ -57,10 +58,23 @@ public:
     bool busy() const { return m_current != nullptr; }
 
     static QString key(const Package &p) { return QString::number(p.origin) + u':' + p.name; }
-    // The command a job runs (tested without running it).
-    static QStringList commandFor(Task task, const Package &package, const QString &aurHelper);
-    static QString aurHelper(); // "yay", "paru" or ""
-    // Parsers for the tools' output.
+    // The command a job runs (tested without running it). Empty when there
+    // is nothing that can do it here.
+    static QStringList commandFor(Task task, const Package &package, const QString &aurHelper,
+                                  const Distro &distro = Distro::current());
+    static QString aurHelper(); // "yay", "paru", or "" (also when not on Arch)
+    // The package manager Lumen drives here (Unknown: none, only Flatpak).
+    static Distro::Family native();
+    // What the view searches, for its texts: "pacman, the AUR and Flathub".
+    static QString sourcesText();
+
+    // Reading the distribution's package manager: the command, and its output parsed.
+    static QStringList installedCommand(Distro::Family family);
+    static QHash<QString, QString> parseInstalled(Distro::Family family, const QString &output); // name → version
+    static QStringList searchCommand(Distro::Family family, const QString &term);
+    static QList<Package> parseSearch(Distro::Family family, const QString &output);
+    static QStringList updatesCommand(Distro::Family family);
+    static QList<Package> parseUpdates(Distro::Family family, const QString &output);
     static QList<Package> parsePacmanSearch(const QString &output);
     static QList<Package> parseAurSearch(const QByteArray &json);
     static QList<Package> parseFlatpakSearch(const QString &output);
@@ -90,7 +104,7 @@ public:
     void query(const QString &text) override;
     void sessionStarted() override;
     QString viewTitle() const override { return tr("Packages"); }
-    QString viewPlaceholder() const override { return tr("Search pacman, the AUR and Flathub…"); }
+    QString viewPlaceholder() const override { return tr("Search %1…").arg(PackageManager::sourcesText()); }
     bool hasPreviewPane() const override { return true; }
 
 private:
@@ -102,7 +116,7 @@ private:
     PackageManager *m_manager;
     QNetworkAccessManager *m_network;
     QPointer<QNetworkReply> m_aurReply;
-    QPointer<QProcess> m_pacman;
+    QPointer<QProcess> m_native; // the distribution's package search
     QPointer<QProcess> m_flatpak;
     QString m_query;
     QList<PackageManager::Package> m_repo, m_aur, m_flat, m_updates;

@@ -145,15 +145,91 @@ private:
     QStringList m_chips;
 };
 
+// The "Information" panel under a preview: a heading, then one line per
+// fact with the label muted on the left and the value on the right (after
+// its icon, for an app), ruled off from the content above by a hairline.
+class InfoPanel : public QWidget
+{
+public:
+    explicit InfoPanel(QWidget *parent)
+        : QWidget(parent)
+    {
+        setFont(Chrome::scaledFont(font(), 0.95));
+        hide();
+    }
+
+    void set(const QList<Fact> &facts)
+    {
+        m_facts = facts;
+        setVisible(!facts.isEmpty());
+        setFixedHeight(facts.isEmpty() ? 0 : TopGap + headingHeight() + int(facts.size()) * rowHeight() + 4);
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QPalette pal = palette();
+        const QColor muted = Chrome::mutedText(pal);
+        const QColor rule = Chrome::withAlpha(pal.color(QPalette::WindowText), Chrome::isDark(pal) ? 34 : 26);
+        // Across the whole pane, margins included.
+        p.setPen(rule);
+        p.drawLine(QPointF(-PadX, 0.5), QPointF(width() + PadX, 0.5));
+        int y = TopGap;
+        p.setFont(Chrome::scaledFont(font(), 0.92, QFont::DemiBold));
+        p.setPen(muted);
+        p.drawText(QRect(Inset, y, width() - 2 * Inset, headingHeight()), Qt::AlignVCenter | Qt::AlignLeft, tr("Information"));
+        y += headingHeight();
+        const QFontMetrics fm(font());
+        const QFont valueFont = Chrome::scaledFont(font(), 1.0, QFont::Medium);
+        const QFontMetrics valueFm(valueFont);
+        for (qsizetype i = 0; i < m_facts.size(); ++i) {
+            const Fact &fact = m_facts.at(i);
+            const QRect row(Inset, y, width() - 2 * Inset, rowHeight());
+            if (i > 0) {
+                p.setPen(Chrome::withAlpha(rule, rule.alpha() / 2));
+                p.drawLine(QPointF(row.left(), row.top() + 0.5), QPointF(row.right(), row.top() + 0.5));
+            }
+            p.setFont(font());
+            p.setPen(muted);
+            p.drawText(row, Qt::AlignVCenter | Qt::AlignLeft, fact.label);
+            const int labelWidth = fm.horizontalAdvance(fact.label) + 16;
+            const int iconRoom = fact.icon.isNull() ? 0 : IconSize + 6;
+            const QString value = valueFm.elidedText(fact.value, Qt::ElideMiddle, row.width() - labelWidth - iconRoom);
+            p.setFont(valueFont);
+            p.setPen(pal.color(QPalette::Text));
+            p.drawText(row, Qt::AlignVCenter | Qt::AlignRight, value);
+            if (!fact.icon.isNull()) {
+                const int x = row.right() + 1 - valueFm.horizontalAdvance(value) - 6 - IconSize;
+                fact.icon.paint(&p, QRect(x, row.center().y() - IconSize / 2 + 1, IconSize, IconSize));
+            }
+            y += rowHeight();
+        }
+    }
+
+private:
+    static constexpr int TopGap = 6;   // rule to heading
+    static constexpr int Inset = 4;    // further in than the content's edge
+    static constexpr int IconSize = 16;
+    int headingHeight() const { return QFontMetrics(font()).height() + 12; }
+    int rowHeight() const { return QFontMetrics(font()).height() + 11; }
+
+    QList<Fact> m_facts;
+};
+
 PreviewPane::PreviewPane(QWidget *parent)
     : QWidget(parent)
     , m_layout(new QVBoxLayout(this))
     , m_details(new DetailsBar(this))
+    , m_infoPanel(new InfoPanel(this))
     , m_spacer(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding))
 {
     m_layout->setContentsMargins(PadX, PadTop, PadX, PadBottom);
     m_layout->setSpacing(0);
     m_layout->addWidget(m_details);
+    m_layout->addWidget(m_infoPanel);
     m_layout->insertSpacerItem(0, m_spacer); // keeps the details at the bottom while empty
     m_details->set({}, {});
     restyle();
@@ -172,6 +248,7 @@ void PreviewPane::showItem(const Item *item)
     m_markdown = item && item->markdown;
     m_monospace = item && item->monospace;
     m_facts.clear();
+    m_info = item ? item->facts : QList<Fact>();
     if (item && !m_image.isEmpty()) {
         for (const QString &fact : {item->subtitle, item->kind})
             if (!fact.isEmpty())
@@ -206,8 +283,10 @@ void PreviewPane::rebuild()
     const QString key = !m_image.isEmpty() ? u'I' + m_image
         : m_path.isEmpty()                ? (m_markdown ? u'M' : m_monospace ? u'C' : u'T') + m_text
                                           : u'F' + m_path;
-    if (key == m_shownKey && m_content)
+    if (key == m_shownKey && m_content) {
+        updateDetails(); // the same content can come with other facts
         return;
+    }
     m_shownKey = key;
     // What is shown now fades out over what comes next.
     FadeOut::begin(this, rect());
@@ -293,7 +372,10 @@ void PreviewPane::updateDetails()
         chips = QStringList{chips.value(0)} + viewer->details() + chips.mid(1);
     chips += m_facts;
     chips.removeAll(QString());
-    m_details->set(m_content ? m_caption : QString(), m_content ? chips : QStringList());
+    // A result with facts of its own lists them; the chips would repeat it.
+    const bool listed = m_content && !m_info.isEmpty();
+    m_details->set(m_content && !listed ? m_caption : QString(), m_content && !listed ? chips : QStringList());
+    m_infoPanel->set(listed ? m_info : QList<Fact>());
 }
 
 void PreviewPane::paintEvent(QPaintEvent *)

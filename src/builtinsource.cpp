@@ -1,4 +1,5 @@
 #include "builtinsource.h"
+#include "packages.h"
 #include "plural.h"
 #include "fuzzy.h"
 #include "launcher.h"
@@ -125,7 +126,7 @@ QList<Item> BuiltinSource::commands() const
                 QStringLiteral("accessories-calculator"), {tr("Open"), {}, {}, [l] { l->openView(Launcher::CalculationsView); }, true}),
         command(QStringLiteral("apps"), tr("Force Quit Applications"), tr("Running apps: quit them, or force them to stop"),
                 QStringLiteral("application-exit"), {tr("Open"), {}, {}, [l] { l->openView(Launcher::AppsView); }, true}),
-        command(QStringLiteral("packages"), tr("Install Packages"), tr("Search pacman, the AUR and Flathub; install, remove, update"),
+        command(QStringLiteral("packages"), tr("Install Packages"), tr("Search %1; install, remove, update").arg(PackageManager::sourcesText()),
                 QStringLiteral("system-software-install"), {tr("Open"), {}, {}, [l] { l->openView(Launcher::PackagesView); }, true}),
         command(QStringLiteral("updates"), tr("Update Packages"), tr("What can be updated, and Upgrade All"),
                 QStringLiteral("system-software-update"), {tr("Open"), {}, {}, [l] { l->openView(Launcher::PackagesView); }, true}),

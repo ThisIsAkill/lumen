@@ -236,6 +236,9 @@ Best, me 👋)"), {{QStringLiteral("who"), QStringLiteral("Ann")}});
         QCOMPARE(yellow.color(QPalette::Window), QColor(0xf3, 0xee, 0xe4));
         QCOMPARE(yellow.color(QPalette::Highlight), QColor(0xe8, 0xb5, 0x00));
         QCOMPARE(Theme::palette(QStringLiteral("dark"), QStringLiteral("blue"), system).color(QPalette::HighlightedText), QColor(Qt::white));
+        const QPalette oled = Theme::palette(QStringLiteral("oled"), QStringLiteral("system"), system);
+        QCOMPARE(oled.color(QPalette::Window), QColor(Qt::black));
+        QCOMPARE(oled.color(QPalette::Base), QColor(Qt::black));
     }
 
     void packageOutput()
@@ -268,24 +271,129 @@ Best, me 👋)"), {{QStringLiteral("who"), QStringLiteral("Ann")}});
     void packageCommands()
     {
         using PM = PackageManager;
+        const Distro arch = Distro::fromOsRelease(QStringLiteral("ID=cachyos\nID_LIKE=arch\n"));
         PM::Package repo;
         repo.name = QStringLiteral("firefox");
-        QCOMPARE(PM::commandFor(PM::Task::Install, repo, {}).join(u' '), QStringLiteral("pkexec pacman -S --noconfirm --needed firefox"));
-        QCOMPARE(PM::commandFor(PM::Task::Remove, repo, {}).join(u' '), QStringLiteral("pkexec pacman -Rns --noconfirm firefox"));
+        QCOMPARE(PM::commandFor(PM::Task::Install, repo, {}, arch).join(u' '), QStringLiteral("pkexec pacman -S --noconfirm --needed firefox"));
+        QCOMPARE(PM::commandFor(PM::Task::Remove, repo, {}, arch).join(u' '), QStringLiteral("pkexec pacman -Rns --noconfirm firefox"));
         PM::Package aur;
         aur.origin = PM::Aur;
         aur.name = QStringLiteral("b-tool");
-        QCOMPARE(PM::commandFor(PM::Task::Install, aur, QStringLiteral("yay")).join(u' '),
+        QCOMPARE(PM::commandFor(PM::Task::Install, aur, QStringLiteral("yay"), arch).join(u' '),
                  QStringLiteral("yay -S --noconfirm --needed --sudo pkexec --answerdiff None --answerclean None --removemake b-tool"));
-        QVERIFY(PM::commandFor(PM::Task::Install, aur, QStringLiteral("paru")).contains(QStringLiteral("--skipreview")));
+        QVERIFY(PM::commandFor(PM::Task::Install, aur, QStringLiteral("paru"), arch).contains(QStringLiteral("--skipreview")));
         PM::Package flat;
         flat.origin = PM::Flatpak;
         flat.name = QStringLiteral("org.mozilla.firefox");
         flat.repo = QStringLiteral("flathub");
-        QCOMPARE(PM::commandFor(PM::Task::Install, flat, {}).join(u' '), QStringLiteral("flatpak install -y --noninteractive flathub org.mozilla.firefox"));
-        QCOMPARE(PM::commandFor(PM::Task::Update, flat, {}).join(u' '), QStringLiteral("flatpak update -y --noninteractive org.mozilla.firefox"));
+        QCOMPARE(PM::commandFor(PM::Task::Install, flat, {}, arch).join(u' '), QStringLiteral("flatpak install -y --noninteractive flathub org.mozilla.firefox"));
+        QCOMPARE(PM::commandFor(PM::Task::Update, flat, {}, arch).join(u' '), QStringLiteral("flatpak update -y --noninteractive org.mozilla.firefox"));
         // Upgrading everything starts with a full system upgrade.
-        QVERIFY(PM::commandFor(PM::Task::UpgradeAll, {}, QStringLiteral("yay")).last().startsWith(QStringLiteral("pkexec pacman -Syu --noconfirm && yay -Sua")));
+        QVERIFY(PM::commandFor(PM::Task::UpgradeAll, {}, QStringLiteral("yay"), arch).last().startsWith(QStringLiteral("pkexec pacman -Syu --noconfirm && yay -Sua")));
+
+        // The other distributions' own package managers.
+        const Distro debian = Distro::fromOsRelease(QStringLiteral("ID=neon\nID_LIKE=\"ubuntu debian\"\n"));
+        QCOMPARE(PM::commandFor(PM::Task::Install, repo, {}, debian).join(u' '),
+                 QStringLiteral("pkexec env DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::=--force-confold firefox"));
+        QVERIFY(PM::commandFor(PM::Task::UpgradeAll, {}, {}, debian).last().contains(QStringLiteral("apt-get update && apt-get -y")));
+        const Distro fedora = Distro::fromOsRelease(QStringLiteral("ID=fedora\n"));
+        QCOMPARE(PM::commandFor(PM::Task::Remove, repo, {}, fedora).join(u' '), QStringLiteral("pkexec dnf remove -y firefox"));
+        const Distro tumbleweed = Distro::fromOsRelease(QStringLiteral("ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n"));
+        QCOMPARE(PM::commandFor(PM::Task::Install, repo, {}, tumbleweed).join(u' '),
+                 QStringLiteral("pkexec zypper --non-interactive install --auto-agree-with-licenses firefox"));
+        QVERIFY(PM::commandFor(PM::Task::UpgradeAll, {}, {}, tumbleweed).last().startsWith(QStringLiteral("pkexec zypper --non-interactive dup")));
+        const Distro leap = Distro::fromOsRelease(QStringLiteral("ID=\"opensuse-leap\"\nID_LIKE=\"suse opensuse\"\n"));
+        QVERIFY(PM::commandFor(PM::Task::UpgradeAll, {}, {}, leap).last().startsWith(QStringLiteral("pkexec zypper --non-interactive update")));
+        // An image-based system can't install into itself.
+        const Distro kinoite = Distro::fromOsRelease(QStringLiteral("ID=fedora\nVARIANT_ID=kinoite\n"), true);
+        QVERIFY(PM::commandFor(PM::Task::Install, repo, {}, kinoite).isEmpty());
+    }
+
+    void distroDetection()
+    {
+        const Distro cachy = Distro::fromOsRelease(QStringLiteral("NAME=\"CachyOS Linux\"\nID=cachyos\nID_LIKE=arch\n"));
+        QCOMPARE(cachy.family, Distro::Arch);
+        QCOMPARE(cachy.name, QStringLiteral("CachyOS Linux"));
+        QCOMPARE(cachy.packageTool(), QStringLiteral("pacman"));
+        QCOMPARE(cachy.installHint(cachy.ocrPackages(QStringLiteral("eng"))), QStringLiteral("sudo pacman -S tesseract tesseract-data-eng"));
+
+        const Distro ubuntu = Distro::fromOsRelease(QStringLiteral("NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n"));
+        QCOMPARE(ubuntu.family, Distro::Debian);
+        QVERIFY(ubuntu.ubuntu);
+        QCOMPARE(ubuntu.installHint(ubuntu.ocrPackages(QStringLiteral("chi_sim"))), QStringLiteral("sudo apt install tesseract-ocr tesseract-ocr-chi-sim"));
+        QCOMPARE(ubuntu.packagePage(QStringLiteral("vlc")).host(), QStringLiteral("packages.ubuntu.com"));
+        QCOMPARE(ubuntu.links().first().name, QStringLiteral("Ubuntu Packages"));
+
+        const Distro debian = Distro::fromOsRelease(QStringLiteral("ID=debian\n"));
+        QVERIFY(!debian.ubuntu);
+        QCOMPARE(debian.packagePage(QStringLiteral("vlc")).host(), QStringLiteral("packages.debian.org"));
+
+        const Distro fedora = Distro::fromOsRelease(QStringLiteral("ID=fedora\n"));
+        QCOMPARE(fedora.installHint(fedora.ocrPackages(QStringLiteral("deu"), false)), QStringLiteral("sudo dnf install tesseract-langpack-deu"));
+
+        const Distro suse = Distro::fromOsRelease(QStringLiteral("ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n"));
+        QCOMPARE(suse.family, Distro::Suse);
+        QVERIFY(suse.rolling);
+        QCOMPARE(suse.ocrPackages(QStringLiteral("eng")), (QStringList{QStringLiteral("tesseract-ocr"), QStringLiteral("tesseract-ocr-traineddata-english")}));
+        QVERIFY(suse.ocrPackages(QStringLiteral("xyz"), false).isEmpty()); // unknown naming: no guess
+
+        const Distro steam = Distro::fromOsRelease(QStringLiteral("ID=steamos\nID_LIKE=arch\n"));
+        QVERIFY(steam.immutable);
+        QVERIFY(steam.packageTool().isEmpty());
+        QCOMPARE(Distro::fromOsRelease(QStringLiteral("ID=gentoo\n")).family, Distro::Unknown);
+    }
+
+    void nativePackageOutput()
+    {
+        using PM = PackageManager;
+        const auto apt = PM::parseSearch(Distro::Debian, QStringLiteral("vlc - multimedia player and streamer\nvlc-bin - binaries from VLC\n"));
+        QCOMPARE(apt.size(), 2);
+        QCOMPARE(apt.first().name, QStringLiteral("vlc"));
+        QCOMPARE(apt.first().description, QStringLiteral("multimedia player and streamer"));
+
+        const auto dnf4 = PM::parseSearch(Distro::Fedora, QStringLiteral(
+            "======== Name Exactly Matched: vlc ========\nvlc.x86_64 : The cross-platform open-source multimedia framework\n"
+            "vlc.i686 : The cross-platform open-source multimedia framework\nvlc-core.x86_64 : VLC core\n"));
+        QCOMPARE(dnf4.size(), 2); // one per name
+        QCOMPARE(dnf4.at(1).name, QStringLiteral("vlc-core"));
+        const auto dnf5 = PM::parseSearch(Distro::Fedora, QStringLiteral("Matched fields: name (exact)\n vlc.x86_64\tThe cross-platform framework\n"));
+        QCOMPARE(dnf5.size(), 1);
+        QCOMPARE(dnf5.first().description, QStringLiteral("The cross-platform framework"));
+
+        const auto zypper = PM::parseSearch(Distro::Suse, QStringLiteral(
+            "<?xml version='1.0'?><stream><search-result version=\"0.0\"><solvable-list>"
+            "<solvable status=\"installed\" name=\"vlc\" summary=\"Graphical media player\" kind=\"package\"/>"
+            "<solvable status=\"not-installed\" name=\"vlc-pattern\" summary=\"A pattern\" kind=\"pattern\"/>"
+            "</solvable-list></search-result></stream>"));
+        QCOMPARE(zypper.size(), 1);
+        QCOMPARE(zypper.first().description, QStringLiteral("Graphical media player"));
+
+        const auto dpkg = PM::parseInstalled(Distro::Debian, QStringLiteral("ii \tvlc\t3.0.21-1\nrc \told\t1.0\n"));
+        QCOMPARE(dpkg.size(), 1);
+        QCOMPARE(dpkg.value(QStringLiteral("vlc")), QStringLiteral("3.0.21-1"));
+        QCOMPARE(PM::parseInstalled(Distro::Fedora, QStringLiteral("vlc\t3.0.21-1.fc41\n")).value(QStringLiteral("vlc")), QStringLiteral("3.0.21-1.fc41"));
+
+        const auto aptUp = PM::parseUpdates(Distro::Debian, QStringLiteral(
+            "Listing...\nfirefox-esr/stable-security 128.5.0esr-1 amd64 [upgradable from: 128.4.0esr-1]\n"));
+        QCOMPARE(aptUp.size(), 1);
+        QCOMPARE(aptUp.first().name, QStringLiteral("firefox-esr"));
+        QCOMPARE(aptUp.first().installedVersion, QStringLiteral("128.4.0esr-1"));
+        QCOMPARE(aptUp.first().version, QStringLiteral("128.5.0esr-1"));
+
+        const auto dnfUp = PM::parseUpdates(Distro::Fedora, QStringLiteral(
+            "\nfirefox.x86_64            133.0-1.fc41            updates\nObsoleting Packages\n"));
+        QCOMPARE(dnfUp.size(), 1);
+        QCOMPARE(dnfUp.first().name, QStringLiteral("firefox"));
+        QCOMPARE(dnfUp.first().version, QStringLiteral("133.0-1.fc41"));
+
+        const auto zyUp = PM::parseUpdates(Distro::Suse, QStringLiteral(
+            "S | Repository | Name    | Current Version | Available Version | Arch\n--+------------+---------+---\n"
+            "v | Main       | firefox | 132.0-1.1       | 133.0-1.1         | x86_64\n"));
+        QCOMPARE(zyUp.size(), 1);
+        QCOMPARE(zyUp.first().installedVersion, QStringLiteral("132.0-1.1"));
+
+        const auto pacUp = PM::parseUpdates(Distro::Arch, QStringLiteral("firefox 132.0-1 -> 133.0-1\n"));
+        QCOMPARE(pacUp.first().version, QStringLiteral("133.0-1"));
     }
 
     void runningApps()

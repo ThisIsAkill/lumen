@@ -33,6 +33,8 @@ const QHash<QString, Colours> &definitions()
         {QStringLiteral("paper"), {QColor(0xf3, 0xee, 0xe4), QColor(0xfb, 0xf8, 0xf2), QColor(0x2b, 0x26, 0x22), QColor(0xf7, 0xf2, 0xe8), QColor(0xb5, 0x65, 0x1d)}},
         {QStringLiteral("mocha"), {QColor(0x2a, 0x24, 0x20), QColor(0x21, 0x1c, 0x19), QColor(0xec, 0xe3, 0xda), QColor(0x34, 0x2c, 0x27), QColor(0xd4, 0xa3, 0x73)}},
         {QStringLiteral("forest"), {QColor(0x18, 0x20, 0x1b), QColor(0x12, 0x19, 0x14), QColor(0xe1, 0xeb, 0xe3), QColor(0x21, 0x2b, 0x24), QColor(0x5f, 0xbf, 0x77)}},
+        // True black for OLED screens: unlit pixels; the card is drawn solid (see drawCard).
+        {QStringLiteral("oled"), {QColor(0x00, 0x00, 0x00), QColor(0x00, 0x00, 0x00), QColor(0xe6, 0xe6, 0xe6), QColor(0x12, 0x12, 0x12), QColor(0x4c, 0x8d, 0xff)}},
     };
     return table;
 }
@@ -68,6 +70,7 @@ QList<Choice> themes()
         {QStringLiteral("paper"), QObject::tr("Paper"), definitions().value(QStringLiteral("paper")).window},
         {QStringLiteral("mocha"), QObject::tr("Mocha"), definitions().value(QStringLiteral("mocha")).window},
         {QStringLiteral("forest"), QObject::tr("Forest"), definitions().value(QStringLiteral("forest")).window},
+        {QStringLiteral("oled"), QObject::tr("OLED"), definitions().value(QStringLiteral("oled")).window},
     };
 }
 

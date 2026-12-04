@@ -136,7 +136,11 @@ void FileSource::search()
     m_proc = new QProcess(this);
     connect(m_proc, &QProcess::finished, this, &FileSource::finished);
     const QStringList words = m_query.split(u' ', Qt::SkipEmptyParts);
-    static const QString fd = QStandardPaths::findExecutable(QStringLiteral("fd"));
+    // Debian and Ubuntu name it fdfind.
+    static const QString fd = [] {
+        const QString plain = QStandardPaths::findExecutable(QStringLiteral("fd"));
+        return plain.isEmpty() ? QStandardPaths::findExecutable(QStringLiteral("fdfind")) : plain;
+    }();
     if (!fd.isEmpty() && !m_query.startsWith(u'/')) {
         // fd matches the last word against names; finished() checks the
         // other words against the whole path.

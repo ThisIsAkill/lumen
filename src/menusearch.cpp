@@ -2,7 +2,7 @@
 #include "fuzzy.h"
 #include "launcher.h"
 
-#include "qwayland-plasma-window-management.h"
+#include "windowtracker.h"
 
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -12,7 +12,6 @@
 #include <QDBusVariant>
 #include <QGuiApplication>
 #include <QHash>
-#include <QWaylandClientExtensionTemplate>
 
 namespace
 {
@@ -83,102 +82,14 @@ const QDBusArgument &operator>>(const QDBusArgument &argument, DBusMenuLayout &i
     return argument;
 }
 
-// ------------------------------------------------------------- windows
-
-// A window as Plasma's window-management protocol reports it: whether it is
-// active, its title and where its menu is.
-class PlasmaWindow : public QtWayland::org_kde_plasma_window
-{
-public:
-    PlasmaWindow(struct ::org_kde_plasma_window *window, WindowTracker *tracker)
-        : QtWayland::org_kde_plasma_window(window)
-        , m_tracker(tracker)
-    {
-    }
-    ~PlasmaWindow() override { destroy(); }
-
-    QString title, appId, menuService, menuPath;
-    bool active = false;
-
-protected:
-    void org_kde_plasma_window_title_changed(const QString &t) override { title = t; }
-    void org_kde_plasma_window_app_id_changed(const QString &id) override { appId = id; }
-    void org_kde_plasma_window_application_menu(const QString &service, const QString &path) override
-    {
-        menuService = service;
-        menuPath = path;
-    }
-    void org_kde_plasma_window_state_changed(uint32_t flags) override;
-    void org_kde_plasma_window_unmapped() override;
-
-private:
-    WindowTracker *m_tracker;
-};
-
-// Follows the windows to know the last active one that is not Lumen's.
-class WindowTracker : public QWaylandClientExtensionTemplate<WindowTracker>, public QtWayland::org_kde_plasma_window_management
-{
-public:
-    WindowTracker()
-        : QWaylandClientExtensionTemplate<WindowTracker>(16) // window_with_uuid since 13
-    {
-        initialize();
-    }
-    ~WindowTracker() override
-    {
-        m_windows.clear();
-        if (isInitialized())
-            wl_proxy_destroy(reinterpret_cast<wl_proxy *>(object()));
-    }
-
-    const PlasmaWindow *lastActive() const { return m_lastActive; }
-    void activated(PlasmaWindow *w)
-    {
-        if (w->appId != QLatin1String("io.github.lumen") && w->appId != QLatin1String("lumen"))
-            m_lastActive = w;
-    }
-    void gone(PlasmaWindow *w)
-    {
-        if (m_lastActive == w)
-            m_lastActive = nullptr;
-        m_windows.erase(std::remove_if(m_windows.begin(), m_windows.end(), [w](const auto &p) { return p.get() == w; }), m_windows.end());
-    }
-
-protected:
-    void org_kde_plasma_window_management_window_with_uuid(uint32_t, const QString &uuid) override
-    {
-        m_windows.push_back(std::make_unique<PlasmaWindow>(get_window_by_uuid(uuid), this));
-    }
-
-private:
-    std::vector<std::unique_ptr<PlasmaWindow>> m_windows;
-    PlasmaWindow *m_lastActive = nullptr;
-};
-
-void PlasmaWindow::org_kde_plasma_window_state_changed(uint32_t flags)
-{
-    active = flags & QtWayland::org_kde_plasma_window_management::state_active;
-    if (active)
-        m_tracker->activated(this);
-}
-
-void PlasmaWindow::org_kde_plasma_window_unmapped()
-{
-    // Deleted once this event has been handled.
-    QMetaObject::invokeMethod(qApp, [tracker = m_tracker, self = this] { tracker->gone(self); }, Qt::QueuedConnection);
-}
-
 // ---------------------------------------------------------------- menus
 
 MenuSource::MenuSource(Launcher *launcher)
     : Source(launcher)
 {
     qDBusRegisterMetaType<DBusMenuLayout>();
-    if (QGuiApplication::platformName() == QLatin1String("wayland"))
-        m_tracker = std::make_unique<WindowTracker>();
+    WindowTracker::start();
 }
-
-MenuSource::~MenuSource() = default;
 
 QString MenuSource::viewTitle() const
 {
@@ -188,7 +99,7 @@ QString MenuSource::viewTitle() const
 void MenuSource::sessionStarted()
 {
     // The app that was in front: its menu is the one to search.
-    const PlasmaWindow *w = m_tracker && m_tracker->isActive() ? m_tracker->lastActive() : nullptr;
+    const std::optional<WindowTracker::Window> w = WindowTracker::lastActive();
     if (w && (w->menuService != m_service || w->menuPath != m_path || !m_loaded))
         load(w->menuService, w->menuPath, w->title.section(QStringLiteral(" — "), -1));
 }
@@ -346,7 +257,7 @@ void MenuSource::publish()
     if (!m_loaded || m_service.isEmpty()) {
         Item status;
         status.icon = QIcon::fromTheme(QStringLiteral("application-menu"));
-        if (!m_tracker || !m_tracker->isActive()) {
+        if (!WindowTracker::available()) {
             status.title = tr("Menus need Plasma on Wayland");
             status.subtitle = tr("Run install.sh again so KWin tells Lumen which window is in front");
         } else if (m_service.isEmpty()) {

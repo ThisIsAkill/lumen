@@ -4,3 +4,5 @@ compile_commands.json
 # Review screenshots stay local; only the one the README shows is kept.
 docs/*.png
 !docs/lumen-dark.png
+build-wall/
+__pycache__/

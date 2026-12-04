@@ -1,43 +1,55 @@
 #include "settingsdialog.h"
 #include "calendarsource.h"
 #include "clipboardhistory.h"
+#include "distro.h"
 #include "expansion.h"
+#include "extensionspage.h"
 #include "focusmode.h"
 #include "launcher.h"
 #include "scriptcommands.h"
-#include "theme.h"
 #include "scriptsource.h"
+#include "settingswidgets.h"
+#include "style.h"
+#include "theme.h"
+#include "wallpapers.h"
 #include "weathersource.h"
 
 #include <chrome.h>
 
+#include <KApplicationTrader>
 #include <KConfigGroup>
 #include <KGlobalAccel>
-#include <KApplicationTrader>
+#include <KIO/OpenUrlJob>
 #include <KKeySequenceWidget>
 #include <KSharedConfig>
 
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDir>
+#include <QEvent>
 #include <QFileDialog>
-#include <KIO/OpenUrlJob>
 #include <QFormLayout>
 #include <QHBoxLayout>
-#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QPainter>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QShortcut>
 #include <QSpinBox>
-#include <QTabWidget>
-#include <QTableWidget>
+#include <QStackedWidget>
+#include <QTimer>
 #include <QVBoxLayout>
+
+using SettingsUi::form;
+using SettingsUi::heading;
+using SettingsUi::note;
+using SettingsUi::scrolling;
 
 namespace
 {
@@ -47,139 +59,50 @@ KConfigGroup clipboardConfig()
     return KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("Clipboard"));
 }
 
-constexpr int PageMargin = 20;  // page edge to its controls
-constexpr int SectionGap = 10;  // above a section heading
-
-// Explanatory text under a setting: smaller, in the muted text colour.
-QLabel *note(const QString &text)
-{
-    auto *label = new QLabel(text);
-    label->setWordWrap(true);
-    label->setFont(Chrome::scaledFont(label->font(), 0.92));
-    label->setStyleSheet(QStringLiteral("color: %1").arg(Chrome::mutedText(label->palette()).name(QColor::HexArgb)));
-    label->setContentsMargins(0, 0, 0, 2);
-    return label;
-}
-
-// A section heading spanning the form, with air above it.
-QLabel *heading(const QString &text, bool first = false)
-{
-    auto *label = new QLabel(text);
-    label->setFont(Chrome::scaledFont(label->font(), 1.0, QFont::DemiBold));
-    label->setContentsMargins(0, first ? 0 : SectionGap, 0, 2);
-    return label;
-}
-
-// A page that scrolls when the window is shorter than its sections: the
-// area is frameless and transparent, so it is not seen as a widget.
-QScrollArea *scrolling(QWidget *page)
-{
-    auto *area = new QScrollArea;
-    area->setWidget(page);
-    area->setWidgetResizable(true);
-    area->setFrameShape(QFrame::NoFrame);
-    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    area->viewport()->setAutoFillBackground(false);
-    page->setAutoFillBackground(false);
-    return area;
-}
-
-// A form with the dialog's spacing: labels right-aligned beside their
-// controls, rows breathing a little more than the style's default.
-QFormLayout *form(QWidget *page)
-{
-    auto *layout = new QFormLayout(page);
-    layout->setContentsMargins(PageMargin, PageMargin - 4, PageMargin, PageMargin);
-    layout->setHorizontalSpacing(16);
-    layout->setVerticalSpacing(6);
-    layout->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    // Fields take the full width whatever the platform theme prefers, so
-    // wrapped notes get their height instead of being clipped.
-    layout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    layout->setRowWrapPolicy(QFormLayout::DontWrapRows);
-    return layout;
-}
-
-// Add/Remove buttons under a list or table, with any extra buttons at
-// the right.
-QHBoxLayout *buttonRow(QPushButton *add, QPushButton *remove, QPushButton *extra = nullptr)
-{
-    auto *row = new QHBoxLayout;
-    row->setSpacing(8);
-    row->addWidget(add);
-    row->addWidget(remove);
-    row->addStretch();
-    if (extra)
-        row->addWidget(extra);
-    return row;
-}
-
-// Tables of the library's entries: no grid, alternating rows, a tidy header.
-void styleTable(QTableWidget *table, int stretchColumn)
-{
-    table->horizontalHeader()->setSectionResizeMode(stretchColumn, QHeaderView::Stretch);
-    table->horizontalHeader()->setHighlightSections(false);
-    table->verticalHeader()->hide();
-    table->verticalHeader()->setDefaultSectionSize(30);
-    table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table->setAlternatingRowColors(true);
-    table->setShowGrid(false);
-    table->setColumnWidth(0, 170);
-    table->setColumnWidth(1, 110);
-}
-
-// A label that elides a long path in the middle instead of widening the
-// dialog, with the home folder shortened to "~".
-class PathLabel : public QLabel
-{
-public:
-    using QLabel::QLabel;
-
-    void setPath(const QString &path)
-    {
-        m_path = path;
-        if (m_path.startsWith(QDir::homePath()))
-            m_path.replace(0, QDir::homePath().size(), QStringLiteral("~"));
-        setToolTip(path);
-        update();
-    }
-
-    QSize minimumSizeHint() const override { return QSize(80, QLabel::minimumSizeHint().height()); }
-
-protected:
-    void paintEvent(QPaintEvent *) override
-    {
-        QPainter p(this);
-        p.setPen(palette().color(QPalette::WindowText));
-        p.drawText(contentsRect(), Qt::AlignVCenter | Qt::AlignLeft, fontMetrics().elidedText(m_path, Qt::ElideMiddle, contentsRect().width()));
-    }
-
-private:
-    QString m_path;
-};
-
 } // namespace
 
 SettingsDialog::SettingsDialog(Launcher *launcher)
     : QDialog(nullptr)
     , m_launcher(launcher)
     , m_library(launcher->library())
-    , m_tabs(new QTabWidget(this))
+    , m_tabs(new TabStrip(this))
+    , m_pages(new QStackedWidget(this))
+    , m_extensions(new ExtensionsPage(launcher, this))
 {
     setWindowTitle(tr("Lumen Settings"));
     setWindowIcon(QIcon::fromTheme(QStringLiteral("search")));
     setAttribute(Qt::WA_DeleteOnClose);
-    resize(760, 560);
-    m_tabs->setDocumentMode(true);
-    m_tabs->addTab(scrolling(generalPage()), tr("General"));
-    m_tabs->addTab(snippetsPage(), tr("Snippets"));
-    m_tabs->addTab(quickLinksPage(), tr("Quick Links"));
-    m_tabs->addTab(scrolling(commandsPage()), tr("Commands"));
-    m_tabs->addTab(calendarPage(), tr("Calendar && Weather"));
-    m_tabs->addTab(focusPage(), tr("Focus"));
+    resize(1040, 660);
+    setMinimumSize(860, 480);
+
+    // In the order of Page.
+    m_tabs->setObjectName(QStringLiteral("settingsTabs"));
+    m_tabs->addTab(QIcon::fromTheme(QStringLiteral("settings-configure")), tr("General"));
+    m_tabs->addTab(QIcon::fromTheme(QStringLiteral("plugins")), tr("Extensions"));
+    m_tabs->addTab(QIcon::fromTheme(QStringLiteral("tools-wizard")), tr("AI"));
+    m_tabs->addTab(QIcon::fromTheme(QStringLiteral("configure")), tr("Advanced"));
+    m_tabs->addTab(QIcon::fromTheme(QStringLiteral("help-about")), tr("About"));
+    m_pages->setObjectName(QStringLiteral("settingsPages"));
+    m_pages->addWidget(centred(generalPage()));
+    m_pages->addWidget(m_extensions);
+    m_pages->addWidget(centred(aiPage()));
+    m_advanced = centred(advancedPage());
+    m_pages->addWidget(m_advanced);
+    m_pages->addWidget(aboutPage());
+    connect(m_tabs, &TabStrip::currentChanged, m_pages, &QStackedWidget::setCurrentIndex);
+    // Ctrl+Tab and Ctrl+Shift+Tab (or Ctrl+Page Down and Up) go through the pages.
+    for (const auto &[keys, step] : {std::pair{QKeySequence(Qt::CTRL | Qt::Key_Tab), 1}, std::pair{QKeySequence(Qt::CTRL | Qt::Key_PageDown), 1},
+                                     std::pair{QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Backtab), -1}, std::pair{QKeySequence(Qt::CTRL | Qt::Key_PageUp), -1}}) {
+        auto *next = new QShortcut(keys, this);
+        connect(next, &QShortcut::activated, this, [this, step = step] { setCurrentPage((currentPage() + step + m_tabs->count()) % m_tabs->count()); });
+    }
+
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
     layout->addWidget(m_tabs);
+    layout->addWidget(m_pages, 1);
+    restyle();
 }
 
 void SettingsDialog::applySavedSettings(ClipboardHistory *history)
@@ -189,51 +112,88 @@ void SettingsDialog::applySavedSettings(ClipboardHistory *history)
     history->setLimit(group.readEntry("Limit", 200));
 }
 
+int SettingsDialog::currentPage() const
+{
+    return m_pages->currentIndex();
+}
+
+void SettingsDialog::setCurrentPage(int page)
+{
+    m_tabs->setCurrentIndex(page);
+}
+
+// The old tabs' places: snippets, quick links and commands are groups of
+// the Extensions table; calendars and focus are sections of Advanced.
 void SettingsDialog::showTab(int tab, bool addNew)
 {
-    m_tabs->setCurrentIndex(tab);
     show();
     raise();
     activateWindow();
-    if (!addNew)
-        return;
-    if (tab == Launcher::SnippetsTab) {
-        m_snippets << Library::Snippet{tr("New Snippet"), {}, {}};
-        m_snippetList->addItem(m_snippets.last().name);
-        m_snippetList->setCurrentRow(m_snippetList->count() - 1);
-        saveSnippets();
-        m_snippetName->setFocus();
-        m_snippetName->selectAll();
-    } else if (tab == Launcher::CommandsTab) {
-        m_loadingLinks = true;
-        const int row = m_commands->rowCount();
-        m_commands->insertRow(row);
-        m_commands->setItem(row, 0, new QTableWidgetItem(tr("New Command")));
-        m_commands->setItem(row, 1, new QTableWidgetItem);
-        m_commands->setItem(row, 2, new QTableWidgetItem(QStringLiteral("echo {query}")));
-        m_commands->setCellWidget(row, 3, outputBox(Library::Command::Notify));
-        m_loadingLinks = false;
-        saveCommands();
-        m_commands->setCurrentCell(row, 0);
-        m_commands->editItem(m_commands->item(row, 0));
-    } else if (tab == Launcher::QuickLinksTab) {
-        m_loadingLinks = true;
-        const int row = m_links->rowCount();
-        m_links->insertRow(row);
-        m_links->setItem(row, 0, new QTableWidgetItem(tr("New Link")));
-        m_links->setItem(row, 1, new QTableWidgetItem);
-        m_links->setItem(row, 2, new QTableWidgetItem(QStringLiteral("https://")));
-        auto *app = new QComboBox;
-        app->addItem(QIcon::fromTheme(QStringLiteral("internet-web-browser")), tr("Default"), QString());
-        for (const KService::Ptr &b : KApplicationTrader::queryByMimeType(QStringLiteral("x-scheme-handler/https")))
-            app->addItem(QIcon::fromTheme(b->icon()), b->name(), b->storageId());
-        connect(app, &QComboBox::currentIndexChanged, this, [this] { saveQuickLinks(); });
-        m_links->setCellWidget(row, 3, app);
-        m_loadingLinks = false;
-        saveQuickLinks();
-        m_links->setCurrentCell(row, 0);
-        m_links->editItem(m_links->item(row, 0));
+    switch (tab) {
+    case Launcher::SnippetsTab:
+    case Launcher::QuickLinksTab:
+    case Launcher::CommandsTab:
+        setCurrentPage(ExtensionsPageIndex);
+        m_extensions->showGroup(tab == Launcher::SnippetsTab ? ExtensionsModel::Snippets
+                                : tab == Launcher::QuickLinksTab ? ExtensionsModel::QuickLinks : ExtensionsModel::Commands,
+                                addNew);
+        break;
+    case Launcher::CalendarTab:
+    case Launcher::FocusTab:
+        setCurrentPage(AdvancedPage);
+        scrollAdvancedTo(tab == Launcher::CalendarTab ? m_calendarSection : m_focusSection);
+        break;
+    default:
+        setCurrentPage(GeneralPage);
+        break;
     }
+}
+
+// Puts a section's heading at the top of the Advanced page. The page's
+// height is only known once it has been laid out, which on first showing is
+// after this call: it scrolls again then.
+void SettingsDialog::scrollAdvancedTo(QWidget *section)
+{
+    auto scroll = [this, section] {
+        m_advanced->verticalScrollBar()->setValue(qMax(0, section->mapTo(m_advanced->widget(), QPoint(0, 0)).y() - 8));
+    };
+    scroll();
+    QTimer::singleShot(0, this, scroll);
+}
+
+// A form page in a column of comfortable width in the middle of the
+// window, scrolling when the window is shorter than its sections.
+QScrollArea *SettingsDialog::centred(QWidget *page)
+{
+    page->setMaximumWidth(720);
+    auto *holder = new QWidget;
+    auto *row = new QHBoxLayout(holder);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->addStretch();
+    row->addWidget(page, 100);
+    row->addStretch();
+    return scrolling(holder);
+}
+
+void SettingsDialog::changeEvent(QEvent *event)
+{
+    QDialog::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange)
+        restyle();
+}
+
+// Every scrolling page (and the details pane) gets Lumen's thin scroll bar
+// in the theme's colours; again when the theme changes.
+void SettingsDialog::restyle()
+{
+    if (m_styling)
+        return;
+    m_styling = true;
+    const QString sheet = Style::scrollBars(QGuiApplication::palette());
+    const QList<QScrollArea *> areas = findChildren<QScrollArea *>();
+    for (QScrollArea *area : areas)
+        area->verticalScrollBar()->setStyleSheet(sheet);
+    m_styling = false;
 }
 
 // --------------------------------------------------------------- general
@@ -299,8 +259,63 @@ QWidget *SettingsDialog::generalPage()
                                     "starts over). After running something it always starts afresh. Ctrl+[ and Ctrl+] go back and "
                                     "forward between views.")));
 
-    // AI: the local Ollama server and model.
-    form->addRow(heading(tr("AI")));
+    form->addRow(heading(tr("Pasting")));
+    auto *paste = new QCheckBox(tr("Enter pastes clipboard items and snippets into the app you were using"), page);
+    paste->setChecked(general.readEntry("PasteDirectly", true));
+    connect(paste, &QCheckBox::toggled, this, [](bool on) {
+        KConfigGroup g = KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("General"));
+        g.writeEntry("PasteDirectly", on);
+        g.sync();
+    });
+    form->addRow(QString(), paste);
+    form->addRow(QString(), note(tr("Ctrl+Enter copies without pasting. Terminals paste with Ctrl+Shift+V, so there use Ctrl+Enter and paste yourself.")));
+
+
+    form->addRow(heading(tr("Clipboard History")));
+    m_clipboardEnabled = new QCheckBox(tr("Keep a history of copied text and images"), page);
+    m_clipboardLimit = new QSpinBox(page);
+    m_clipboardLimit->setRange(10, 2000);
+    m_clipboardLimit->setSuffix(tr(" items"));
+    const KConfigGroup group = clipboardConfig();
+    m_clipboardEnabled->setChecked(group.readEntry("Enabled", true));
+    m_clipboardLimit->setValue(group.readEntry("Limit", 200));
+    auto save = [this] {
+        KConfigGroup g = clipboardConfig();
+        g.writeEntry("Enabled", m_clipboardEnabled->isChecked());
+        g.writeEntry("Limit", m_clipboardLimit->value());
+        g.sync();
+        applySavedSettings(m_launcher->clipboardHistory());
+    };
+    connect(m_clipboardEnabled, &QCheckBox::toggled, this, save);
+    connect(m_clipboardLimit, &QSpinBox::valueChanged, this, save);
+    form->addRow(QString(), m_clipboardEnabled);
+    form->addRow(tr("Remember up to:"), m_clipboardLimit);
+    auto *recognize = new QCheckBox(tr("Find copied images by the text in them"), page);
+    recognize->setChecked(group.readEntry("RecognizeText", true));
+    connect(recognize, &QCheckBox::toggled, this, [this](bool on) {
+        KConfigGroup g = clipboardConfig();
+        g.writeEntry("RecognizeText", on);
+        g.sync();
+        m_launcher->clipboardHistory()->setRecognizer(ClipboardHistory::defaultRecognizer());
+    });
+    form->addRow(QString(), recognize);
+    if (ClipboardHistory::defaultRecognizer().isEmpty() && recognize->isChecked())
+        form->addRow(QString(), note(tr("Needs Tesseract with your language: %1")
+                                         .arg(Distro::current().installHint(Distro::current().ocrPackages(QStringLiteral("eng"))))));
+    form->addRow(QString(), note(tr("Pinned items are always kept. Content that password managers mark as secret is never "
+                                    "saved. The history is stored in ~/.local/share/lumen/clipboard.")));
+    return page;
+}
+
+// -------------------------------------------------------------------- AI
+
+QWidget *SettingsDialog::aiPage()
+{
+    auto *page = new QWidget;
+    auto *form = ::form(page);
+
+    // The local Ollama server and model.
+    form->addRow(heading(tr("Ollama"), true));
     KConfigGroup ai = KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("AI"));
     auto *server = new QLineEdit(ai.readEntry("Server", QStringLiteral("http://localhost:11434")), page);
     auto *model = new QComboBox(page);
@@ -311,8 +326,11 @@ QWidget *SettingsDialog::generalPage()
         model->addItem(chosen, chosen);
     model->setCurrentIndex(chosen.isEmpty() ? 0 : 1);
     // The installed models, from Ollama.
+    // (The list is the receiver: closing the window while Ollama still
+    // answers ends the process, and its last signal must not reach a list
+    // that is already gone.)
     auto *probe = new QProcess(page);
-    connect(probe, &QProcess::finished, page, [probe, model, chosen] {
+    connect(probe, &QProcess::finished, model, [probe, model, chosen] {
         probe->deleteLater();
         for (const QString &line : QString::fromUtf8(probe->readAllStandardOutput()).split(u'\n', Qt::SkipEmptyParts).mid(1)) {
             const QString name = line.section(u' ', 0, 0);
@@ -336,20 +354,19 @@ QWidget *SettingsDialog::generalPage()
     form->addRow(QString(), note(tr("Type “ask …” (or “? …”) for a quick answer, or open AI Chat. Everything stays on this computer: "
                                     "the model runs in Ollama (ollama.com). Chats are kept in ~/.local/share/lumen/ai-chats.json.")));
 
-    form->addRow(heading(tr("Pasting")));
-    auto *paste = new QCheckBox(tr("Enter pastes clipboard items and snippets into the app you were using"), page);
-    paste->setChecked(general.readEntry("PasteDirectly", true));
-    connect(paste, &QCheckBox::toggled, this, [](bool on) {
-        KConfigGroup g = KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("General"));
-        g.writeEntry("PasteDirectly", on);
-        g.sync();
-    });
-    form->addRow(QString(), paste);
-    form->addRow(QString(), note(tr("Ctrl+Enter copies without pasting. Terminals paste with Ctrl+Shift+V, so there use Ctrl+Enter and paste yourself.")));
+    return page;
+}
+
+// -------------------------------------------------------------- advanced
+
+QWidget *SettingsDialog::advancedPage()
+{
+    auto *page = new QWidget;
+    auto *form = ::form(page);
 
     // Sync: the library (snippets, links, commands, favourites, aliases, notes)
     // in a folder that Syncthing, Nextcloud and the like keep in step.
-    form->addRow(heading(tr("Sync")));
+    form->addRow(heading(tr("Sync"), true));
     auto *syncPath = new PathLabel(page);
     auto *chooseSync = new QPushButton(QIcon::fromTheme(QStringLiteral("folder-sync")), tr("Choose Folder…"), page);
     auto *stopSync = new QPushButton(tr("Stop Syncing"), page);
@@ -444,104 +461,6 @@ QWidget *SettingsDialog::generalPage()
     form->addRow(QString(), note(tr("Shown below the results as “Use … with”. Quick links, commands, script commands and "
                                     "extensions that take text can be added; Ctrl+K on one also offers “Use as Fallback”.")));
 
-    form->addRow(heading(tr("Clipboard History")));
-    m_clipboardEnabled = new QCheckBox(tr("Keep a history of copied text and images"), page);
-    m_clipboardLimit = new QSpinBox(page);
-    m_clipboardLimit->setRange(10, 2000);
-    m_clipboardLimit->setSuffix(tr(" items"));
-    const KConfigGroup group = clipboardConfig();
-    m_clipboardEnabled->setChecked(group.readEntry("Enabled", true));
-    m_clipboardLimit->setValue(group.readEntry("Limit", 200));
-    auto save = [this] {
-        KConfigGroup g = clipboardConfig();
-        g.writeEntry("Enabled", m_clipboardEnabled->isChecked());
-        g.writeEntry("Limit", m_clipboardLimit->value());
-        g.sync();
-        applySavedSettings(m_launcher->clipboardHistory());
-    };
-    connect(m_clipboardEnabled, &QCheckBox::toggled, this, save);
-    connect(m_clipboardLimit, &QSpinBox::valueChanged, this, save);
-    form->addRow(QString(), m_clipboardEnabled);
-    form->addRow(tr("Remember up to:"), m_clipboardLimit);
-    auto *recognize = new QCheckBox(tr("Find copied images by the text in them"), page);
-    recognize->setChecked(group.readEntry("RecognizeText", true));
-    connect(recognize, &QCheckBox::toggled, this, [this](bool on) {
-        KConfigGroup g = clipboardConfig();
-        g.writeEntry("RecognizeText", on);
-        g.sync();
-        m_launcher->clipboardHistory()->setRecognizer(ClipboardHistory::defaultRecognizer());
-    });
-    form->addRow(QString(), recognize);
-    if (ClipboardHistory::defaultRecognizer().isEmpty() && recognize->isChecked())
-        form->addRow(QString(), note(tr("Needs Tesseract with your language: sudo pacman -S tesseract tesseract-data-eng")));
-    form->addRow(QString(), note(tr("Pinned items are always kept. Content that password managers mark as secret is never "
-                                    "saved. The history is stored in ~/.local/share/lumen/clipboard.")));
-    return page;
-}
-
-// -------------------------------------------------------------- snippets
-
-QWidget *SettingsDialog::snippetsPage()
-{
-    auto *page = new QWidget;
-    m_snippets = m_library->snippets();
-    m_snippetList = new QListWidget(page);
-    for (const Library::Snippet &s : std::as_const(m_snippets))
-        m_snippetList->addItem(s.name);
-
-    auto *add = new QPushButton(QIcon::fromTheme(QStringLiteral("list-add")), tr("Add"), page);
-    auto *remove = new QPushButton(QIcon::fromTheme(QStringLiteral("list-remove")), tr("Remove"), page);
-    connect(add, &QPushButton::clicked, this, [this] { showTab(Launcher::SnippetsTab, true); });
-    connect(remove, &QPushButton::clicked, this, [this] {
-        const int row = m_snippetList->currentRow();
-        if (row < 0)
-            return;
-        m_snippets.removeAt(row);
-        delete m_snippetList->takeItem(row);
-        saveSnippets();
-    });
-
-    m_snippetName = new QLineEdit(page);
-    m_snippetKeyword = new QLineEdit(page);
-    m_snippetKeyword->setPlaceholderText(tr("optional, e.g. addr"));
-    m_snippetText = new QPlainTextEdit(page);
-    m_snippetText->setPlaceholderText(tr("Text to copy"));
-    auto changed = [this] {
-        const int row = m_snippetList->currentRow();
-        if (m_loadingSnippet || row < 0)
-            return;
-        m_snippets[row] = {m_snippetName->text(), m_snippetKeyword->text(), m_snippetText->toPlainText()};
-        m_snippetList->item(row)->setText(m_snippetName->text());
-        saveSnippets();
-    };
-    connect(m_snippetName, &QLineEdit::textEdited, this, changed);
-    connect(m_snippetKeyword, &QLineEdit::textEdited, this, changed);
-    connect(m_snippetText, &QPlainTextEdit::textChanged, this, changed);
-    connect(m_snippetList, &QListWidget::currentRowChanged, this, &SettingsDialog::loadSnippet);
-
-    m_snippetList->setAlternatingRowColors(true);
-    auto *listColumn = new QVBoxLayout;
-    listColumn->setSpacing(8);
-    listColumn->addWidget(m_snippetList, 1);
-    listColumn->addLayout(buttonRow(add, remove));
-    auto *editor = new QFormLayout;
-    editor->setContentsMargins(0, 0, 0, 0);
-    editor->setHorizontalSpacing(12);
-    editor->setVerticalSpacing(8);
-    editor->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    editor->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    editor->setRowWrapPolicy(QFormLayout::DontWrapRows);
-    editor->addRow(tr("Name:"), m_snippetName);
-    editor->addRow(tr("Keyword:"), m_snippetKeyword);
-    editor->addRow(tr("Text:"), m_snippetText);
-    editor->addRow(QString(), note(tr("Placeholders fill in when the snippet is used: {date}, {time}, {datetime}, {day}, {uuid}, "
-                                      "{clipboard} (or {clipboard offset=1}, the item before). Dates move with an offset and take a "
-                                      "format: {date +3d}, {time -2h}, {date +1M format=\"yyyy-MM-dd\"}. {cursor} is where the "
-                                      "cursor ends up, and {argument name=\"who\"} is asked for when the snippet is used.")));
-    auto *columns = new QHBoxLayout;
-    columns->setSpacing(18);
-    columns->addLayout(listColumn, 2);
-    columns->addLayout(editor, 3);
 
     // Expansion in any app (through lumen-expand-helper).
     KConfigGroup expansion = KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("Expansion"));
@@ -558,7 +477,7 @@ QWidget *SettingsDialog::snippetsPage()
                             ? tr("Type %1 and a snippet's keyword anywhere, e.g. %1addr.").arg(trigger->text())
                             : tr("Needs the expansion helper: run sudo helper/install-helper.sh in Lumen's source folder."));
     };
-    auto save = [client, expand, trigger, showStatus] {
+    auto saveExpansion = [client, expand, trigger, showStatus] {
         KConfigGroup g = KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("Expansion"));
         g.writeEntry("Enabled", expand->isChecked());
         g.writeEntry("Trigger", trigger->text().isEmpty() ? QStringLiteral(";") : trigger->text());
@@ -566,8 +485,8 @@ QWidget *SettingsDialog::snippetsPage()
         client->sendKeywords();
         showStatus();
     };
-    connect(expand, &QCheckBox::toggled, this, save);
-    connect(trigger, &QLineEdit::editingFinished, this, save);
+    connect(expand, &QCheckBox::toggled, this, saveExpansion);
+    connect(trigger, &QLineEdit::editingFinished, this, saveExpansion);
     connect(client, &Expansion::connectionChanged, this, showStatus);
     showStatus();
     auto *expandRow = new QHBoxLayout;
@@ -575,183 +494,13 @@ QWidget *SettingsDialog::snippetsPage()
     expandRow->addWidget(expand);
     expandRow->addWidget(trigger);
     expandRow->addStretch();
+    form->addRow(heading(tr("Snippet Expansion")));
+    form->addRow(QString(), expandRow);
+    form->addRow(QString(), status);
 
-    // Two sections like the General tab: expansion above, the snippets
-    // themselves below, each under its heading.
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(PageMargin, PageMargin - 4, PageMargin, PageMargin);
-    layout->setSpacing(6);
-    layout->addWidget(heading(tr("Expansion"), true));
-    layout->addLayout(expandRow);
-    layout->addWidget(status);
-    layout->addWidget(heading(tr("Snippets")));
-    layout->addLayout(columns, 1);
-
-    if (!m_snippets.isEmpty())
-        m_snippetList->setCurrentRow(0);
-    else
-        loadSnippet(-1);
-    return page;
-}
-
-void SettingsDialog::loadSnippet(int row)
-{
-    m_loadingSnippet = true;
-    const bool valid = row >= 0 && row < m_snippets.size();
-    const Library::Snippet s = valid ? m_snippets.at(row) : Library::Snippet{};
-    m_snippetName->setText(s.name);
-    m_snippetKeyword->setText(s.keyword);
-    m_snippetText->setPlainText(s.text);
-    for (QWidget *w : {static_cast<QWidget *>(m_snippetName), static_cast<QWidget *>(m_snippetKeyword), static_cast<QWidget *>(m_snippetText)})
-        w->setEnabled(valid);
-    m_loadingSnippet = false;
-}
-
-void SettingsDialog::saveSnippets()
-{
-    m_library->setSnippets(m_snippets);
-}
-
-// ----------------------------------------------------------- quick links
-
-QWidget *SettingsDialog::quickLinksPage()
-{
-    auto *page = new QWidget;
-    m_links = new QTableWidget(0, 4, page);
-    m_links->setHorizontalHeaderLabels({tr("Name"), tr("Keyword"), tr("URL or folder"), tr("Open with")});
-    styleTable(m_links, 2);
-    m_links->setColumnWidth(3, 170);
-    fillQuickLinks();
-    connect(m_links, &QTableWidget::itemChanged, this, [this] {
-        if (!m_loadingLinks)
-            saveQuickLinks();
-    });
-
-    auto *add = new QPushButton(QIcon::fromTheme(QStringLiteral("list-add")), tr("Add"), page);
-    auto *remove = new QPushButton(QIcon::fromTheme(QStringLiteral("list-remove")), tr("Remove"), page);
-    auto *ready = new QPushButton(QIcon::fromTheme(QStringLiteral("bookmarks")), tr("Add Ready-Made Links"), page);
-    connect(add, &QPushButton::clicked, this, [this] { showTab(Launcher::QuickLinksTab, true); });
-    connect(remove, &QPushButton::clicked, this, [this] {
-        if (m_links->currentRow() >= 0) {
-            m_links->removeRow(m_links->currentRow());
-            saveQuickLinks();
-        }
-    });
-    connect(ready, &QPushButton::clicked, this, [this] {
-        m_library->addReadyMadeLinks();
-        fillQuickLinks();
-    });
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(PageMargin, PageMargin - 4, PageMargin, PageMargin);
-    layout->setSpacing(8);
-    layout->addWidget(m_links, 1);
-    layout->addLayout(buttonRow(add, remove, ready));
-    layout->addWidget(note(tr("Put {query} in a URL to search with it: with keyword “gh”, typing “gh qt layer shell” "
-                              "searches GitHub. Links without {query}, and folders like ~/Downloads, open directly.")));
-    return page;
-}
-
-// The table from the library; "Open with" offers the default and every
-// installed browser (and other apps that open web pages).
-void SettingsDialog::fillQuickLinks()
-{
-    m_loadingLinks = true;
-    m_links->setRowCount(0);
-    const KService::List browsers = KApplicationTrader::queryByMimeType(QStringLiteral("x-scheme-handler/https"));
-    for (const Library::QuickLink &l : m_library->quickLinks()) {
-        const int row = m_links->rowCount();
-        m_links->insertRow(row);
-        m_links->setItem(row, 0, new QTableWidgetItem(l.name));
-        m_links->setItem(row, 1, new QTableWidgetItem(l.keyword));
-        m_links->setItem(row, 2, new QTableWidgetItem(l.target));
-        auto *app = new QComboBox;
-        app->addItem(QIcon::fromTheme(QStringLiteral("internet-web-browser")), tr("Default"), QString());
-        for (const KService::Ptr &b : browsers)
-            app->addItem(QIcon::fromTheme(b->icon()), b->name(), b->storageId());
-        app->setCurrentIndex(std::max(0, app->findData(l.app)));
-        connect(app, &QComboBox::currentIndexChanged, this, [this] { saveQuickLinks(); });
-        m_links->setCellWidget(row, 3, app);
-    }
-    m_loadingLinks = false;
-}
-
-void SettingsDialog::saveQuickLinks()
-{
-    QList<Library::QuickLink> links;
-    for (int row = 0; row < m_links->rowCount(); ++row) {
-        auto text = [&](int column) { return m_links->item(row, column) ? m_links->item(row, column)->text().trimmed() : QString(); };
-        if (!text(0).isEmpty() && !text(2).isEmpty())
-            links << Library::QuickLink{text(0), text(1), text(2),
-                                        qobject_cast<QComboBox *>(m_links->cellWidget(row, 3)) ? qobject_cast<QComboBox *>(m_links->cellWidget(row, 3))->currentData().toString()
-                                                                                                : QString()};
-    }
-    m_library->setQuickLinks(links);
-}
-
-// ------------------------------------------------------------- commands
-
-QComboBox *SettingsDialog::outputBox(int output)
-{
-    auto *box = new QComboBox;
-    box->addItem(tr("Ignore output"), int(Library::Command::Silent));
-    box->addItem(tr("Show output"), int(Library::Command::Notify));
-    box->addItem(tr("Copy output"), int(Library::Command::Copy));
-    box->addItem(tr("Paste output"), int(Library::Command::Paste));
-    box->addItem(tr("List lines as results"), int(Library::Command::List));
-    box->setCurrentIndex(box->findData(output));
-    connect(box, &QComboBox::currentIndexChanged, this, &SettingsDialog::saveCommands);
-    return box;
-}
-
-QWidget *SettingsDialog::commandsPage()
-{
-    auto *page = new QWidget;
-    m_commands = new QTableWidget(0, 4, page);
-    m_commands->setHorizontalHeaderLabels({tr("Name"), tr("Keyword"), tr("Shell command"), tr("Output")});
-    styleTable(m_commands, 2);
-    m_commands->setColumnWidth(3, 150);
-    m_loadingLinks = true;
-    for (const Library::Command &c : m_library->commands()) {
-        const int row = m_commands->rowCount();
-        m_commands->insertRow(row);
-        m_commands->setItem(row, 0, new QTableWidgetItem(c.name));
-        m_commands->setItem(row, 1, new QTableWidgetItem(c.keyword));
-        m_commands->setItem(row, 2, new QTableWidgetItem(c.command));
-        m_commands->setCellWidget(row, 3, outputBox(c.output));
-    }
-    m_loadingLinks = false;
-    connect(m_commands, &QTableWidget::itemChanged, this, [this] {
-        if (!m_loadingLinks)
-            saveCommands();
-    });
-
-    auto *add = new QPushButton(QIcon::fromTheme(QStringLiteral("list-add")), tr("Add"), page);
-    auto *remove = new QPushButton(QIcon::fromTheme(QStringLiteral("list-remove")), tr("Remove"), page);
-    auto *extensions = new QPushButton(QIcon::fromTheme(QStringLiteral("folder-open")), tr("Open Extensions Folder"), page);
-    connect(add, &QPushButton::clicked, this, [this] { showTab(Launcher::CommandsTab, true); });
-    connect(remove, &QPushButton::clicked, this, [this] {
-        if (m_commands->currentRow() >= 0) {
-            m_commands->removeRow(m_commands->currentRow());
-            saveCommands();
-        }
-    });
-    connect(extensions, &QPushButton::clicked, this, [] {
-        (new KIO::OpenUrlJob(QUrl::fromLocalFile(ScriptSource::extensionsFolder())))->start();
-    });
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(PageMargin, PageMargin - 4, PageMargin, PageMargin);
-    layout->setSpacing(8);
-    layout->addWidget(m_commands, 1);
-    layout->addLayout(buttonRow(add, remove, extensions));
-    layout->addWidget(note(tr("Commands run with sh. Put {query} in one to give it the text typed after its keyword "
-                              "(quoted for you): keyword “k”, command “pkill -f {query}”, then type “k firefox”. "
-                              "For several values use {argument name=\"to\"} (also default=\"…\", options=\"a,b\"): "
-                              "Lumen asks for them in fields beside the search. "
-                              "Extensions are programs in the extensions folder; see README.md for the format.")));
 
     // Raycast script commands: folders of scripts with @raycast metadata.
-    layout->addSpacing(SectionGap);
-    layout->addWidget(heading(tr("Raycast Script Commands"), true));
+    form->addRow(heading(tr("Raycast Script Commands")));
     auto *scriptFolders = new QListWidget(page);
     scriptFolders->setMaximumHeight(90);
     scriptFolders->addItems(ScriptCommandSource::folders());
@@ -774,35 +523,67 @@ QWidget *SettingsDialog::commandsPage()
         delete scriptFolders->currentItem();
         saveFolders();
     });
-    layout->addWidget(scriptFolders);
-    layout->addLayout(buttonRow(addFolder, removeFolder));
-    layout->addWidget(note(tr("Scripts written for Raycast run as they are: copy them from github.com/raycast/script-commands "
-                              "into one of these folders (files named *.template.* are skipped).")));
-    return page;
-}
+    auto *folderButtons = new QHBoxLayout;
+    folderButtons->setSpacing(8);
+    folderButtons->addWidget(addFolder);
+    folderButtons->addWidget(removeFolder);
+    folderButtons->addStretch();
+    form->addRow(tr("Folders:"), scriptFolders);
+    form->addRow(QString(), folderButtons);
+    form->addRow(QString(), note(tr("Scripts written for Raycast run as they are: copy them from github.com/raycast/script-commands "
+                              "into one of these folders (files named *.template.* are skipped). They are listed under "
+                                    "Extensions → Script Commands.")));
 
-void SettingsDialog::saveCommands()
-{
-    QList<Library::Command> commands;
-    for (int row = 0; row < m_commands->rowCount(); ++row) {
-        auto text = [&](int column) { return m_commands->item(row, column) ? m_commands->item(row, column)->text().trimmed() : QString(); };
-        const auto *box = qobject_cast<QComboBox *>(m_commands->cellWidget(row, 3));
-        const auto output = Library::Command::Output(box ? box->currentData().toInt() : int(Library::Command::Notify));
-        if (!text(0).isEmpty() && !text(2).isEmpty())
-            commands << Library::Command{text(0), text(1), text(2), output};
-    }
-    m_library->setCommands(commands);
-}
+    m_calendarSection = heading(tr("Calendars"));
+    form->addRow(m_calendarSection);
+    auto *feeds = new QPlainTextEdit(page);
+    feeds->setPlaceholderText(tr("One per line: https://…/basic.ics, webcal://…, or ~/calendar.ics"));
+    feeds->setPlainText(CalendarSource::feeds().join(u'\n'));
+    feeds->setFixedHeight(feeds->fontMetrics().lineSpacing() * 4 + 16);
+    connect(feeds, &QPlainTextEdit::textChanged, this, [feeds] {
+        QStringList list;
+        for (const QString &line : feeds->toPlainText().split(u'\n')) {
+            QString feed = line.trimmed();
+            if (feed.startsWith(u'~'))
+                feed = QDir::homePath() + feed.mid(1);
+            if (!feed.isEmpty())
+                list << feed;
+        }
+        CalendarSource::setFeeds(list);
+    });
+    form->addRow(tr("Feeds:"), feeds);
+    form->addRow(QString(), note(tr("Google Calendar: Settings → your calendar → “Secret address in iCal format”. "
+                                    "Outlook: Settings → Calendar → Shared calendars → Publish a calendar → ICS. "
+                                    "Type “agenda” in Lumen to see what is coming up; the next meeting leads the start screen.")));
 
-// ---------------------------------------------------------------- focus
+    form->addRow(heading(tr("Weather")));
+    KConfigGroup weather = KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("Weather"));
+    auto *place = new QLineEdit(weather.readEntry("Location"), page);
+    place->setPlaceholderText(WeatherSource::defaultPlace());
+    auto *units = new QComboBox(page);
+    units->addItem(tr("As the system language suggests"), QStringLiteral("auto"));
+    units->addItem(tr("Metric (°C, km/h)"), QStringLiteral("metric"));
+    units->addItem(tr("Imperial (°F, mph)"), QStringLiteral("imperial"));
+    units->setCurrentIndex(units->findData(weather.readEntry("Units", QStringLiteral("auto"))));
+    auto saveWeather = [place, units] {
+        KConfigGroup g = KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("Weather"));
+        g.writeEntry("Location", place->text().trimmed());
+        g.writeEntry("Units", units->currentData().toString());
+        g.sync();
+    };
+    connect(place, &QLineEdit::editingFinished, this, saveWeather);
+    connect(units, &QComboBox::currentIndexChanged, this, saveWeather);
+    form->addRow(tr("Location:"), place);
+    form->addRow(tr("Units:"), units);
+    form->addRow(QString(), note(tr("Forecasts come from Open-Meteo (open-meteo.com), free and without an account. "
+                                    "Type “weather” for the location above, or “weather tokyo” for anywhere else.")));
 
-QWidget *SettingsDialog::focusPage()
-{
-    auto *page = new QWidget;
-    auto *form = ::form(page);
     auto focusConfig = [] { return KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("Focus")); };
 
-    form->addRow(heading(tr("Focus Sessions"), true));
+    WallpaperSettings::addTo(form, page);
+
+    m_focusSection = heading(tr("Focus Sessions"));
+    form->addRow(m_focusSection);
     auto *minutes = new QSpinBox(page);
     minutes->setRange(5, 240);
     minutes->setSingleStep(5);
@@ -895,54 +676,62 @@ QWidget *SettingsDialog::focusPage()
     return page;
 }
 
-// --------------------------------------------------- calendar and weather
+// ----------------------------------------------------------------- about
 
-QWidget *SettingsDialog::calendarPage()
+QWidget *SettingsDialog::aboutPage()
 {
     auto *page = new QWidget;
-    auto *form = ::form(page);
+    auto *icon = new QLabel(page);
+    icon->setPixmap(windowIcon().pixmap(QSize(64, 64), devicePixelRatioF()));
+    icon->setAlignment(Qt::AlignHCenter);
+    auto *name = new QLabel(tr("Lumen"), page);
+    name->setObjectName(QStringLiteral("aboutName"));
+    name->setFont(Chrome::scaledFont(name->font(), 1.9, QFont::DemiBold));
+    name->setAlignment(Qt::AlignHCenter);
+    // The version is the CMake project's when the application does not say.
+    const QString version = QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("0.1") : QCoreApplication::applicationVersion();
+    auto *versionLabel = new MutedLabel(tr("Version %1").arg(version), page);
+    versionLabel->setObjectName(QStringLiteral("aboutVersion"));
+    versionLabel->setAlignment(Qt::AlignHCenter);
+    auto *what = new QLabel(tr("A fast, keyboard-driven launcher for KDE Plasma."), page);
+    what->setAlignment(Qt::AlignHCenter);
 
-    form->addRow(heading(tr("Calendars"), true));
-    auto *feeds = new QPlainTextEdit(page);
-    feeds->setPlaceholderText(tr("One per line: https://…/basic.ics, webcal://…, or ~/calendar.ics"));
-    feeds->setPlainText(CalendarSource::feeds().join(u'\n'));
-    feeds->setFixedHeight(feeds->fontMetrics().lineSpacing() * 4 + 16);
-    connect(feeds, &QPlainTextEdit::textChanged, this, [feeds] {
-        QStringList list;
-        for (const QString &line : feeds->toPlainText().split(u'\n')) {
-            QString feed = line.trimmed();
-            if (feed.startsWith(u'~'))
-                feed = QDir::homePath() + feed.mid(1);
-            if (!feed.isEmpty())
-                list << feed;
-        }
-        CalendarSource::setFeeds(list);
-    });
-    form->addRow(tr("Feeds:"), feeds);
-    form->addRow(QString(), note(tr("Google Calendar: Settings → your calendar → “Secret address in iCal format”. "
-                                    "Outlook: Settings → Calendar → Shared calendars → Publish a calendar → ICS. "
-                                    "Type “agenda” in Lumen to see what is coming up; the next meeting leads the start screen.")));
-
-    form->addRow(heading(tr("Weather")));
-    KConfigGroup weather = KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("Weather"));
-    auto *place = new QLineEdit(weather.readEntry("Location"), page);
-    place->setPlaceholderText(WeatherSource::defaultPlace());
-    auto *units = new QComboBox(page);
-    units->addItem(tr("As the system language suggests"), QStringLiteral("auto"));
-    units->addItem(tr("Metric (°C, km/h)"), QStringLiteral("metric"));
-    units->addItem(tr("Imperial (°F, mph)"), QStringLiteral("imperial"));
-    units->setCurrentIndex(units->findData(weather.readEntry("Units", QStringLiteral("auto"))));
-    auto save = [place, units] {
-        KConfigGroup g = KSharedConfig::openConfig(QStringLiteral("lumenrc"))->group(QStringLiteral("Weather"));
-        g.writeEntry("Location", place->text().trimmed());
-        g.writeEntry("Units", units->currentData().toString());
-        g.sync();
+    auto hint = [page](const QString &text) {
+        QLabel *label = note(text);
+        label->setParent(page);
+        label->setAlignment(Qt::AlignHCenter);
+        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        return label;
     };
-    connect(place, &QLineEdit::editingFinished, this, save);
-    connect(units, &QComboBox::currentIndexChanged, this, save);
-    form->addRow(tr("Location:"), place);
-    form->addRow(tr("Units:"), units);
-    form->addRow(QString(), note(tr("Forecasts come from Open-Meteo (open-meteo.com), free and without an account. "
-                                    "Type “weather” for the location above, or “weather tokyo” for anywhere else.")));
+    auto *openExtensions = new QPushButton(QIcon::fromTheme(QStringLiteral("folder-open")), tr("Open Extensions Folder"), page);
+    connect(openExtensions, &QPushButton::clicked, this, [] {
+        (new KIO::OpenUrlJob(QUrl::fromLocalFile(ScriptSource::extensionsFolder())))->start();
+    });
+    auto *openLibrary = new QPushButton(QIcon::fromTheme(QStringLiteral("folder-open")), tr("Open Library Folder"), page);
+    connect(openLibrary, &QPushButton::clicked, this, [this] { (new KIO::OpenUrlJob(QUrl::fromLocalFile(m_library->folder())))->start(); });
+    auto *buttons = new QHBoxLayout;
+    buttons->setSpacing(8);
+    buttons->addStretch();
+    buttons->addWidget(openExtensions);
+    buttons->addWidget(openLibrary);
+    buttons->addStretch();
+
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(SettingsUi::PageMargin, 0, SettingsUi::PageMargin, SettingsUi::PageMargin);
+    layout->setSpacing(6);
+    layout->addStretch(2);
+    layout->addWidget(icon);
+    layout->addSpacing(6);
+    layout->addWidget(name);
+    layout->addWidget(versionLabel);
+    layout->addSpacing(8);
+    layout->addWidget(what);
+    layout->addSpacing(14);
+    layout->addWidget(hint(tr("Ctrl+, opens these settings from the launcher. Ctrl+K lists what can be done with a result.")));
+    layout->addWidget(hint(tr("Lumen's shortcuts are also under System Settings → Keyboard → Shortcuts → Lumen.")));
+    layout->addWidget(hint(tr("Everything it does, and how to write an extension, is described in README.md in its source folder.")));
+    layout->addSpacing(14);
+    layout->addLayout(buttons);
+    layout->addStretch(3);
     return page;
 }

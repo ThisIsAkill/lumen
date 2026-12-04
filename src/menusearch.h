@@ -5,7 +5,6 @@
 #include <QDBusArgument>
 #include <QVariantMap>
 
-#include <memory>
 
 // One entry of an app's menu as com.canonical.dbusmenu describes it:
 // (ia{sv}av), the children being variants holding the same structure.
@@ -18,20 +17,15 @@ Q_DECLARE_METATYPE(DBusMenuLayout)
 QDBusArgument &operator<<(QDBusArgument &argument, const DBusMenuLayout &item);
 const QDBusArgument &operator>>(const QDBusArgument &argument, DBusMenuLayout &item);
 
-class WindowTracker;
-
 // "Search Menu Items": every command in the menu bar of the app that was in
 // front when Lumen opened ("File › Save As…"), run with Enter. Apps publish
 // their menus over D-Bus (com.canonical.dbusmenu) for Plasma's global menu;
-// which menu belongs to which window comes from Plasma's window-management
-// protocol, which KWin offers only to programs whose desktop entry asks for
-// it (install.sh sets that up).
+// which menu belongs to which window comes from WindowTracker.
 class MenuSource : public Source
 {
     Q_OBJECT
 public:
     explicit MenuSource(Launcher *launcher);
-    ~MenuSource() override;
 
     void query(const QString &text) override;
     void sessionStarted() override;
@@ -59,7 +53,6 @@ private:
     void finishLoading();
     void activate(int id);
 
-    std::unique_ptr<WindowTracker> m_tracker;
     QString m_service;
     QString m_path;
     QString m_appName;

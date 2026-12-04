@@ -69,7 +69,7 @@ void PasteStack::stop()
 void PasteStack::add(const ClipboardHistory::Entry &entry)
 {
     m_items << entry;
-    if (!m_launcher->isVisible())
+    if (!m_launcher->isOpen())
         m_launcher->notify(plural(m_items.size(), tr("Paste stack: %1 item"), tr("Paste stack: %1 items")));
     Q_EMIT changed();
 }
@@ -108,7 +108,7 @@ void PasteStack::pasteNext()
         m_launcher->notify(tr("The paste stack is empty"));
         return;
     }
-    paste(0, !m_launcher->isVisible());
+    paste(0, !m_launcher->isOpen());
 }
 
 void PasteStack::pasteAll()

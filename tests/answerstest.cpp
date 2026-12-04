@@ -1,6 +1,7 @@
 // Instant answers with a fixed clock, local time zone (UTC) and C locale.
 
 #include "answers.h"
+#include "numberwords.h"
 #include "fuzzy.h"
 #include "monitorsource.h"
 #include "screentools.h"
@@ -22,6 +23,73 @@ private:
     const QDate m_today{2026, 11, 4};
 
 private Q_SLOTS:
+    void numbersInWords()
+    {
+        using NumberWords::numberToWords;
+        QCOMPARE(numberToWords(0), QStringLiteral("Zero"));
+        QCOMPARE(numberToWords(7), QStringLiteral("Seven"));
+        QCOMPARE(numberToWords(13), QStringLiteral("Thirteen"));
+        QCOMPARE(numberToWords(40), QStringLiteral("Forty"));
+        QCOMPARE(numberToWords(99), QStringLiteral("Ninety-Nine"));
+        QCOMPARE(numberToWords(100), QStringLiteral("One Hundred"));
+        QCOMPARE(numberToWords(101), QStringLiteral("One Hundred One"));
+        QCOMPARE(numberToWords(1000), QStringLiteral("One Thousand"));
+        QCOMPARE(numberToWords(1001), QStringLiteral("One Thousand One"));
+        QCOMPARE(numberToWords(5635678), QStringLiteral("Five Million Six Hundred Thirty-Five Thousand Six Hundred Seventy-Eight"));
+        QCOMPARE(numberToWords(1000000), QStringLiteral("One Million"));
+        QCOMPARE(numberToWords(2000000019), QStringLiteral("Two Billion Nineteen"));
+        QCOMPARE(numberToWords(Q_INT64_C(999999999999999)),
+                 QStringLiteral("Nine Hundred Ninety-Nine Trillion Nine Hundred Ninety-Nine Billion Nine Hundred Ninety-Nine Million "
+                                "Nine Hundred Ninety-Nine Thousand Nine Hundred Ninety-Nine"));
+        QCOMPARE(numberToWords(Q_INT64_C(3000000000000)), QStringLiteral("Three Trillion"));
+        // Negative numbers, decimals read digit by digit.
+        QCOMPARE(numberToWords(-12), QStringLiteral("Minus Twelve"));
+        QCOMPARE(numberToWords(QStringLiteral("−12")), QStringLiteral("Minus Twelve")); // a typographic minus
+        QCOMPARE(numberToWords(QStringLiteral("0.5")), QStringLiteral("Zero Point Five"));
+        QCOMPARE(numberToWords(QStringLiteral("-3.14")), QStringLiteral("Minus Three Point One Four"));
+        QCOMPARE(numberToWords(QStringLiteral("12.05")), QStringLiteral("Twelve Point Zero Five"));
+        QCOMPARE(numberToWords(QStringLiteral("-0")), QStringLiteral("Zero"));
+        QCOMPARE(numberToWords(QStringLiteral("007")), QStringLiteral("Seven"));
+        // Not a plain number, or beyond the trillions.
+        QCOMPARE(numberToWords(QStringLiteral("1e9")), QString());
+        QCOMPARE(numberToWords(QStringLiteral("twelve")), QString());
+        QCOMPARE(numberToWords(QStringLiteral("1,000")), QString());
+        QCOMPARE(numberToWords(QStringLiteral("1000000000000000")), QString());
+    }
+
+    void calculatorCardParts()
+    {
+        using namespace NumberWords;
+        QCOMPARE(split(QStringLiteral("5635678")).number, QStringLiteral("5635678"));
+        QCOMPARE(split(QStringLiteral("5,635,678")).number, QStringLiteral("5635678"));
+        QCOMPARE(split(QStringLiteral("1.234.567,5")).number, QStringLiteral("1234567.5"));
+        QCOMPARE(split(QStringLiteral("3.142")).number, QStringLiteral("3.142"));
+        QCOMPARE(split(QStringLiteral("-0,5")).number, QStringLiteral("-0.5"));
+        const Parts length = split(QStringLiteral("91.44 centimeters (cm)"));
+        QCOMPARE(length.number, QStringLiteral("91.44"));
+        QCOMPARE(length.rest, QStringLiteral("centimeters (cm)"));
+        QCOMPARE(split(QStringLiteral("Tuesday")).number, QString());
+        QCOMPARE(split(QStringLiteral("Tuesday")).rest, QStringLiteral("Tuesday"));
+        QCOMPARE(grouped(QStringLiteral("5635678")), QStringLiteral("5,635,678"));
+        QCOMPARE(grouped(QStringLiteral("-1234.5678")), QStringLiteral("-1,234.5678"));
+        QCOMPARE(grouped(QStringLiteral("999")), QStringLiteral("999"));
+
+        QCOMPARE(operationName(QStringLiteral("1234*4567")), QStringLiteral("Product"));
+        QCOMPARE(operationName(QStringLiteral("3 x 4")), QStringLiteral("Product"));
+        QCOMPARE(operationName(QStringLiteral("12 + 30 + 4")), QStringLiteral("Sum"));
+        QCOMPARE(operationName(QStringLiteral("10 - 4")), QStringLiteral("Difference"));
+        QCOMPARE(operationName(QStringLiteral("-4 * -2")), QStringLiteral("Product")); // signs are not operations
+        QCOMPARE(operationName(QStringLiteral("9 / 3")), QStringLiteral("Quotient"));
+        QCOMPARE(operationName(QStringLiteral("2^10")), QStringLiteral("Power"));
+        QCOMPARE(operationName(QStringLiteral("2**10")), QStringLiteral("Power"));
+        QCOMPARE(operationName(QStringLiteral("7 % 3")), QStringLiteral("Remainder"));
+        QCOMPARE(operationName(QStringLiteral("15% of 80")), QStringLiteral("Percentage"));
+        QCOMPARE(operationName(QStringLiteral("80 + 15%")), QStringLiteral("Percentage"));
+        QCOMPARE(operationName(QStringLiteral("sqrt(16)")), QStringLiteral("Square Root"));
+        QCOMPARE(operationName(QStringLiteral("3 ft in cm")), QStringLiteral("Conversion"));
+        QCOMPARE(operationName(QStringLiteral("2 + 3 * 4")), QStringLiteral("Calculation"));
+    }
+
     void percentages()
     {
         auto title = [](const char *q) { const auto a = Answers::percent(QString::fromUtf8(q)); return a ? a->title : QStringLiteral("—"); };

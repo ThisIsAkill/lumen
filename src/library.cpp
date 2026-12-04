@@ -1,4 +1,5 @@
 #include "library.h"
+#include "distro.h"
 
 #include <KConfigGroup>
 #include <KIO/ApplicationLauncherJob>
@@ -26,15 +27,17 @@ namespace
 
 QList<Library::QuickLink> defaultLinks()
 {
-    return {
+    QList<Library::QuickLink> links{
         {QStringLiteral("Google"), QStringLiteral("g"), QStringLiteral("https://www.google.com/search?q={query}")},
         {QStringLiteral("YouTube"), QStringLiteral("yt"), QStringLiteral("https://www.youtube.com/results?search_query={query}")},
         {QStringLiteral("GitHub"), QStringLiteral("gh"), QStringLiteral("https://github.com/search?q={query}")},
         {QStringLiteral("Wikipedia"), QStringLiteral("w"), QStringLiteral("https://en.wikipedia.org/w/index.php?search={query}")},
-        {QStringLiteral("ArchWiki"), QStringLiteral("aw"), QStringLiteral("https://wiki.archlinux.org/index.php?search={query}")},
-        {QStringLiteral("Arch User Repository"), QStringLiteral("aur"), QStringLiteral("https://aur.archlinux.org/packages?K={query}")},
-        {QStringLiteral("Downloads"), QStringLiteral("dl"), QStringLiteral("~/Downloads")},
     };
+    // The distribution's own wiki and package search (ArchWiki and the AUR on Arch).
+    for (const Distro::Link &link : Distro::current().links())
+        links << Library::QuickLink{link.name, link.keyword, link.url};
+    links << Library::QuickLink{QStringLiteral("Downloads"), QStringLiteral("dl"), QStringLiteral("~/Downloads")};
+    return links;
 }
 
 QList<Library::Snippet> defaultSnippets()
@@ -122,6 +125,7 @@ void Library::load()
     m_aliases.clear();
     m_fallbacks = {QStringLiteral("lumen:ask-ai"), QStringLiteral("lumen:files-for")};
     m_arrangements.clear();
+    m_disabled.clear();
     QFile f(m_file);
     if (!f.open(QIODevice::ReadOnly)) {
         m_snippets = defaultSnippets();
@@ -162,6 +166,8 @@ void Library::load()
         for (const QJsonValue &v : root.value(QStringLiteral("fallbacks")).toArray())
             m_fallbacks << v.toString();
     }
+    for (const QJsonValue &v : root.value(QStringLiteral("disabled")).toArray())
+        m_disabled.insert(v.toString());
     for (const QJsonValue &v : root.value(QStringLiteral("quickLinks")).toArray()) {
         const QJsonObject o = v.toObject();
         m_links << QuickLink{o.value(QStringLiteral("name")).toString(), o.value(QStringLiteral("keyword")).toString(),
@@ -190,10 +196,13 @@ void Library::save()
             link.insert(QStringLiteral("app"), l.app);
         links << link;
     }
+    QStringList disabled(m_disabled.cbegin(), m_disabled.cend());
+    disabled.sort(); // a stable file, whatever the set's order
     QDir().mkpath(QFileInfo(m_file).path());
     QSaveFile f(m_file);
     if (f.open(QIODevice::WriteOnly)) {
-        m_saved = QJsonDocument(QJsonObject{{QStringLiteral("snippets"), snippets}, {QStringLiteral("quickLinks"), links},
+        m_saved = QJsonDocument(QJsonObject{{QStringLiteral("disabled"), QJsonArray::fromStringList(disabled)},
+                                            {QStringLiteral("snippets"), snippets}, {QStringLiteral("quickLinks"), links},
                                             {QStringLiteral("commands"), commands}, {QStringLiteral("favourites"), favourites},
                                             {QStringLiteral("aliases"), aliases}, {QStringLiteral("fallbacks"), QJsonArray::fromStringList(m_fallbacks)},
                                             {QStringLiteral("windowLayouts"), arrangements}})
@@ -229,6 +238,25 @@ void Library::setArrangements(const QList<WindowArrangement> &arrangements)
     m_arrangements = arrangements;
     save();
     Q_EMIT changed();
+}
+
+void Library::setDisabled(const QSet<QString> &ids)
+{
+    if (ids == m_disabled)
+        return;
+    m_disabled = ids;
+    save();
+    Q_EMIT changed();
+}
+
+void Library::setDisabled(const QString &id, bool disabled)
+{
+    QSet<QString> ids = m_disabled;
+    if (disabled)
+        ids.insert(id);
+    else
+        ids.remove(id);
+    setDisabled(ids);
 }
 
 void Library::setFallbacks(const QStringList &ids)
@@ -375,7 +403,7 @@ QList<Library::QuickLink> Library::readyMadeLinks()
     auto link = [](const char *name, const char *keyword, const char *target) {
         return QuickLink{QString::fromUtf8(name), QString::fromUtf8(keyword), QString::fromUtf8(target), {}};
     };
-    return {
+    QList<QuickLink> links{
         link("Google", "g", "https://www.google.com/search?q={query}"),
         link("Google Images", "img", "https://www.google.com/search?tbm=isch&q={query}"),
         link("Google Maps", "maps", "https://www.google.com/maps/search/{query}"),
@@ -390,14 +418,18 @@ QList<Library::QuickLink> Library::readyMadeLinks()
         link("npm", "npm", "https://www.npmjs.com/search?q={query}"),
         link("PyPI", "pypi", "https://pypi.org/search/?q={query}"),
         link("crates.io", "crates", "https://crates.io/search?q={query}"),
-        link("ArchWiki", "aw", "https://wiki.archlinux.org/index.php?search={query}"),
-        link("Arch User Repository", "aur", "https://aur.archlinux.org/packages?K={query}"),
-        link("Arch Packages", "ap", "https://archlinux.org/packages/?q={query}"),
         link("Flathub", "fh", "https://flathub.org/apps/search?q={query}"),
         link("ProtonDB", "pdb", "https://www.protondb.com/search?q={query}"),
         link("KDE Store", "kstore", "https://store.kde.org/search?search={query}"),
-        link("Downloads", "dl", "~/Downloads"),
     };
+    // The distribution's sites; the ArchWiki helps on every distribution.
+    const Distro &distro = Distro::current();
+    for (const Distro::Link &l : distro.links())
+        links << QuickLink{l.name, l.keyword, l.url, {}};
+    if (distro.family != Distro::Arch)
+        links << link("ArchWiki", "aw", "https://wiki.archlinux.org/index.php?search={query}");
+    links << link("Downloads", "dl", "~/Downloads");
+    return links;
 }
 
 int Library::addReadyMadeLinks()

@@ -105,7 +105,7 @@ bool Expansion::screenLocked() const
 void Expansion::expand(const QString &typed)
 {
     // Typing on the lock screen or into Lumen itself is not expanded.
-    if (screenLocked() || m_launcher->isVisible())
+    if (screenLocked() || m_launcher->isOpen())
         return;
     for (const Library::Snippet &s : m_launcher->library()->snippets()) {
         if (trigger() + s.keyword.simplified().remove(u' ') == typed) {

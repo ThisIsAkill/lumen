@@ -18,6 +18,13 @@ struct Action {
     bool asksArguments = false; // it opens the argument fields (Tab does too)
 };
 
+// A line of the preview pane's "Information" panel: "Application · Kate".
+struct Fact {
+    QString label;
+    QString value;
+    QIcon icon; // drawn before the value (an app's icon), or null
+};
+
 // One row in the result list.
 struct Item {
     QString id;       // stable identifier, used for usage ranking
@@ -33,5 +40,9 @@ struct Item {
     bool markdown = false; // previewText is Markdown, shown rendered
     bool monospace = false; // previewText is a program's output, shown in a fixed-pitch font
     QString previewImage; // an image shown in the preview pane instead (window thumbnails)
+    QString section; // rows of a view grouped under a label ("Today", "Yesterday"): the first of each run shows it
+    QList<Fact> facts; // listed under the preview as "Information"
+    bool bareIcon = false; // the icon is a glyph drawn for the row: shown without the tile behind it
+    QString expression; // set on the calculation shown as the calculator card: what was typed
     QList<Action> actions;
 };

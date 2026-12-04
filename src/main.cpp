@@ -13,7 +13,9 @@
 
 #include "clipboardhistory.h"
 #include "launcher.h"
+#include "stallwatch.h"
 #include "settingsdialog.h"
+#include "wallpapers.h"
 #include "windowtiling.h"
 
 #include <QApplication>
@@ -127,9 +129,12 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    StallWatch::install();
     Launcher launcher;
     SettingsDialog::applySavedSettings(launcher.clipboardHistory());
     bus.registerObject(Path, new LauncherAdaptor(&launcher), QDBusConnection::ExportScriptableSlots);
+    // Wallpaper rotation: at login, after sleep, on the Menu key (and /Wallpapers on D-Bus).
+    Wallpapers::instance()->start();
     if (parser.isSet(show))
         launcher.showWithQuery(parser.value(show));
     else if (parser.isSet(toggle))

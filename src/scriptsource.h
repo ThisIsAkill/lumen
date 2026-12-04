@@ -13,7 +13,7 @@ class Library;
 
 // The user's own programs as results:
 //
-//  - Custom commands (Settings → Commands): a shell line run with sh -c.
+//  - Custom commands (Settings → Advanced): a shell line run with sh -c.
 //    {query} or {argument name="…"} are replaced by (quoted) values typed
 //    in fields in the search row; a single one can also be typed after the
 //    command's keyword. The output can be ignored, shown, copied, pasted, or
@@ -46,6 +46,10 @@ public:
     QList<Item> fallbackItems(const QString &text) const override;
 
     static QString extensionsFolder();
+    // Every extension in that folder, each asked to describe itself (`EXT
+    // info`, up to a second each): for the source and the settings' list,
+    // never while typing.
+    static QList<Extension> listExtensions();
     // An icon name, a file path (relative to baseDir) or an emoji.
     static QIcon iconFrom(const QString &spec, const QString &fallback, const QString &baseDir = {});
     // An extension's (or Raycast script's) argument description.

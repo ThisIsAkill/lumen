@@ -186,7 +186,12 @@ QList<Item> ScriptSource::resultsFrom(const QJsonArray &results, Launcher *l, co
 
 void ScriptSource::scanExtensions()
 {
-    m_extensions.clear();
+    m_extensions = listExtensions();
+}
+
+QList<ScriptSource::Extension> ScriptSource::listExtensions()
+{
+    QList<Extension> extensions;
     const QFileInfoList files = QDir(extensionsFolder()).entryInfoList(QDir::Files | QDir::Executable, QDir::Name);
     for (const QFileInfo &file : files) {
         QProcess proc;
@@ -209,8 +214,9 @@ void ScriptSource::scanExtensions()
         for (int i = 0; i < arguments.size(); ++i)
             e.arguments << argumentFrom(arguments.at(i).toObject(), i);
         if (!e.keyword.isEmpty() || !e.name.isEmpty())
-            m_extensions << e;
+            extensions << e;
     }
+    return extensions;
 }
 
 // ------------------------------------------------------------ commands

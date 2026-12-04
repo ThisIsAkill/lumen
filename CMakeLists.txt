@@ -29,6 +29,7 @@ add_subdirectory("${QUICKLOOK_DIR}" quicklook EXCLUDE_FROM_ALL)
 add_library(lumen-core STATIC
     src/source.h
     src/launcher.cpp
+    src/stallwatch.cpp
     src/arguments.cpp
     src/pastestack.cpp
     src/windowlayouts.cpp
@@ -36,8 +37,11 @@ add_library(lumen-core STATIC
     src/focusmode.cpp
     src/browserhistory.cpp
     src/calchistory.cpp
+    src/numberwords.cpp
+    src/windowtracker.cpp
     src/theme.cpp
     src/packages.cpp
+    src/distro.cpp
     src/appquit.cpp
     src/language.cpp
     src/network.cpp
@@ -45,6 +49,7 @@ add_library(lumen-core STATIC
     src/devices.cpp
     src/favicons.cpp
     src/aichat.cpp
+    src/appindex.cpp
     src/outputview.cpp
     src/scriptcommands.cpp
     src/resultview.cpp
@@ -57,6 +62,8 @@ add_library(lumen-core STATIC
     src/filesource.cpp
     src/windowtiling.cpp
     src/settingsdialog.cpp
+    src/settingswidgets.cpp
+    src/extensionspage.cpp
     src/paster.cpp
     src/answers.cpp
     src/answersource.cpp
@@ -83,6 +90,11 @@ add_library(lumen-core STATIC
     src/monitorsource.cpp
     src/downloadsource.cpp
     src/style.cpp
+    src/glass.cpp
+    src/spring.cpp
+    src/backdrop.cpp
+    src/wallpapers.cpp
+    src/wallpapersource.cpp
 )
 qt_policy(SET QTP0006 NEW)
 qt6_generate_wayland_protocol_client_sources(lumen-core FILES ${CMAKE_CURRENT_SOURCE_DIR}/protocols/fake-input.xml
@@ -106,6 +118,21 @@ if(EXPAND_DEPS_FOUND)
 endif()
 target_link_libraries(lumen PRIVATE lumen-core)
 
+# Wallpaper rotation. The transition is drawn by a program of its own, which
+# lives only for the length of a change (see wallfx/main.cpp); what it shares
+# with Lumen (the maps, Plasma's scripts and fill modes) is this library.
+find_package(Qt6 REQUIRED COMPONENTS Quick ShaderTools)
+add_library(lumen-wallfx-core STATIC src/wallpapermaps.cpp src/wallpaperplasma.cpp)
+target_include_directories(lumen-wallfx-core PUBLIC src)
+target_link_libraries(lumen-wallfx-core PUBLIC Qt6::Gui Qt6::DBus KF6::ConfigCore)
+target_link_libraries(lumen-core PUBLIC lumen-wallfx-core)
+# So that a Lumen run from the build folder finds the cut-out helper.
+target_compile_definitions(lumen-core PRIVATE LUMEN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+add_executable(lumen-wallfx wallfx/main.cpp)
+qt_add_resources(lumen-wallfx "wallfx_qml" PREFIX "/wallfx" BASE wallfx FILES wallfx/WallFx.qml)
+qt_add_shaders(lumen-wallfx "wallfx_shaders" PREFIX "/wallfx" BASE wallfx FILES wallfx/wallfx.frag)
+target_link_libraries(lumen-wallfx PRIVATE lumen-wallfx-core Qt6::Quick Qt6::Concurrent LayerShellQt::Interface)
+
 # Keyboard and search behaviour, run headless: ctest --test-dir build
 find_package(Qt6 COMPONENTS Test)
 if(Qt6Test_FOUND)
@@ -127,6 +154,15 @@ if(Qt6Test_FOUND)
     target_link_libraries(script-tests PRIVATE lumen-core Qt6::Test)
     add_test(NAME script-tests COMMAND script-tests)
     set_tests_properties(script-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_executable(settings-tests tests/settingstest.cpp)
+    target_link_libraries(settings-tests PRIVATE lumen-core Qt6::Test)
+    add_test(NAME settings-tests COMMAND settings-tests)
+    set_tests_properties(settings-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_executable(wallpaper-tests tests/wallpapertest.cpp)
+    target_link_libraries(wallpaper-tests PRIVATE lumen-core Qt6::Test)
+    target_compile_definitions(wallpaper-tests PRIVATE CUTOUT_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/data/wallfx-cutout.py")
+    add_test(NAME wallpaper-tests COMMAND wallpaper-tests)
+    set_tests_properties(wallpaper-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     if(TARGET lumen-expand-helper)
         add_executable(expand-helper-tests tests/expandhelpertest.cpp)
         target_link_libraries(expand-helper-tests PRIVATE Qt6::Test Qt6::Network)
@@ -137,6 +173,8 @@ if(Qt6Test_FOUND)
 endif()
 
 install(TARGETS lumen RUNTIME DESTINATION bin)
+install(TARGETS lumen-wallfx RUNTIME DESTINATION bin)
+install(PROGRAMS data/wallfx-cutout.py DESTINATION ${CMAKE_INSTALL_DATADIR}/lumen)
 set(LUMEN_BINARY "${CMAKE_INSTALL_FULL_BINDIR}/lumen")
 configure_file(data/io.github.lumen.desktop.in io.github.lumen.desktop @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/io.github.lumen.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)

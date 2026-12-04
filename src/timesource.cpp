@@ -30,7 +30,7 @@ TimeSource::TimeSource(Launcher *launcher, Timekeeper *keeper)
 {
     // Countdowns change every second; refresh a query that shows them.
     auto refresh = [this] {
-        if (this->launcher()->isVisible()) // (the constructor's parameter shadows launcher())
+        if (this->launcher()->isOpen()) // (the constructor's parameter shadows launcher())
             query(m_query); // also redraws the start screen's running timers
     };
     connect(keeper, &Timekeeper::changed, this, refresh);

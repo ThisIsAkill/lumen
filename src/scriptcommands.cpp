@@ -197,19 +197,13 @@ void ScriptCommandSource::setFolders(const QStringList &folders)
     g.sync();
 }
 
-void ScriptCommandSource::scan()
+QList<ScriptCommand> ScriptCommandSource::listCommands()
 {
-    m_commands.clear();
-    m_scanned = folders();
-    if (!m_watcher.files().isEmpty())
-        m_watcher.removePaths(m_watcher.files());
-    if (!m_watcher.directories().isEmpty())
-        m_watcher.removePaths(m_watcher.directories());
-    for (const QString &folder : std::as_const(m_scanned)) {
+    QList<ScriptCommand> commands;
+    for (const QString &folder : folders()) {
         const QDir dir(folder.startsWith(u'~') ? QDir::homePath() + folder.mid(1) : folder);
         if (!dir.exists())
             continue;
-        m_watcher.addPath(dir.absolutePath());
         for (const QFileInfo &file : dir.entryInfoList(QDir::Files, QDir::Name)) {
             // Raycast's convention: templates are not commands until copied.
             if (file.fileName().contains(QLatin1String(".template.")) || file.size() > MaxScriptSize)
@@ -217,12 +211,28 @@ void ScriptCommandSource::scan()
             QFile f(file.absoluteFilePath());
             if (!f.open(QIODevice::ReadOnly))
                 continue;
-            if (auto command = ScriptCommand::parse(file.absoluteFilePath(), QString::fromUtf8(f.readAll()))) {
-                m_commands << *command;
-                m_watcher.addPath(file.absoluteFilePath());
-            }
+            if (auto command = ScriptCommand::parse(file.absoluteFilePath(), QString::fromUtf8(f.readAll())))
+                commands << *command;
         }
     }
+    return commands;
+}
+
+void ScriptCommandSource::scan()
+{
+    m_scanned = folders();
+    m_commands = listCommands();
+    if (!m_watcher.files().isEmpty())
+        m_watcher.removePaths(m_watcher.files());
+    if (!m_watcher.directories().isEmpty())
+        m_watcher.removePaths(m_watcher.directories());
+    for (const QString &folder : std::as_const(m_scanned)) {
+        const QDir dir(folder.startsWith(u'~') ? QDir::homePath() + folder.mid(1) : folder);
+        if (dir.exists())
+            m_watcher.addPath(dir.absolutePath());
+    }
+    for (const ScriptCommand &command : std::as_const(m_commands))
+        m_watcher.addPath(command.path);
     if (!m_query.isEmpty())
         query(m_query);
 }

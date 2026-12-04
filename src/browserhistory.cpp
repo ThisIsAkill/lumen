@@ -167,6 +167,11 @@ QList<BrowserHistory::Visit> BrowserHistory::loadAll()
         QList<Visit> visits = db.firefox ? readFirefox(db.file, db.browser) : readChromium(db.file, db.browser);
         for (Visit &v : visits) {
             v.icon = db.icon;
+            const QUrl url(v.url);
+            v.host = url.host();
+            if (v.host.startsWith(QLatin1String("www.")))
+                v.host.remove(0, 4);
+            v.path = url.path().left(60);
             const auto it = byUrl.constFind(v.url);
             if (it == byUrl.constEnd() || it->last < v.last)
                 byUrl.insert(v.url, v);
@@ -208,26 +213,53 @@ void BrowserHistory::publish()
     }
     Launcher *l = launcher();
     const QList<Visit> &all = visits();
+    // Score everything first (thousands of pages, on every keystroke), then
+    // build results only for the few that are shown.
+    const QDateTime now = QDateTime::currentDateTime();
+    const QString needle = m_query.toLower().remove(u' ');
+    // A cheap test first: the typed letters must appear, in order, in the
+    // title or address; only those pages get the full (slower) scoring.
+    auto mayMatch = [&needle](const QString &haystack) {
+        qsizetype at = 0;
+        for (const QChar c : needle) {
+            at = haystack.indexOf(c, at, Qt::CaseInsensitive);
+            if (at < 0)
+                return false;
+            ++at;
+        }
+        return true;
+    };
+    QList<std::pair<qreal, int>> scored;
     for (int i = 0; i < all.size(); ++i) {
         const Visit &v = all.at(i);
-        const QUrl url(v.url);
-        const QString host = url.host().remove(QRegularExpression(QStringLiteral("^www\\.")));
         qreal score;
         if (m_query.isEmpty()) {
             score = 1000 - i * 0.01; // newest first
         } else {
-            score = std::max(fuzzyScore(m_query, v.title), fuzzyScore(m_query, host) * 0.95);
+            const bool inTitle = mayMatch(v.title), inHost = mayMatch(v.host);
+            if (!inTitle && !inHost)
+                continue;
+            score = std::max(inTitle ? fuzzyScore(m_query, v.title) : 0, inHost ? fuzzyScore(m_query, v.host) * 0.95 : 0);
             if (score <= 0)
                 continue;
             // A little for pages visited often or lately; below apps and commands in the main search.
-            score += std::min(v.visits, 50) * 0.04 - std::min<qint64>(v.last.daysTo(QDateTime::currentDateTime()), 60) * 0.03;
+            score += std::min(v.visits, 50) * 0.04 - std::min<qint64>(v.last.daysTo(now), 60) * 0.03;
             if (!m_view)
                 score = std::min(score * 0.8, 85.0);
         }
+        scored.append({score, i});
+    }
+    const qsizetype shown = std::min<qsizetype>(scored.size(), m_view ? MaxShown * 3 : 6);
+    std::partial_sort(scored.begin(), scored.begin() + shown, scored.end(),
+                      [](const auto &a, const auto &b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
+    for (qsizetype n = 0; n < shown; ++n) {
+        const auto [score, i] = scored.at(n);
+        const Visit &v = all.at(i);
+        const QString &host = v.host;
         Item item;
         item.id = QStringLiteral("history:") + v.url;
         item.title = v.title.isEmpty() ? host : v.title;
-        item.subtitle = host + url.path().left(60);
+        item.subtitle = host + v.path;
         item.kind = m_view ? v.browser : tr("History · %1").arg(v.browser);
         item.icon = QIcon::fromTheme(v.icon, QIcon::fromTheme(QStringLiteral("internet-web-browser")));
         item.score = score;
@@ -238,9 +270,6 @@ void BrowserHistory::publish()
                                [l, link, title] { l->copyText(QStringLiteral("[%1](%2)").arg(title, link)); }};
         items << item;
     }
-    std::stable_sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.score > b.score; });
-    if (items.size() > (m_view ? MaxShown * 3 : 6))
-        items.resize(m_view ? MaxShown * 3 : 6);
     if (m_view && items.isEmpty() && all.isEmpty() && !m_loading.isRunning()) {
         Item none;
         none.title = tr("No browser history found");

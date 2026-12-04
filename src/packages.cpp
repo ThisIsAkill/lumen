@@ -1,5 +1,6 @@
 #include "packages.h"
 #include "fuzzy.h"
+#include "appindex.h"
 #include "launcher.h"
 #include "outputview.h"
 
@@ -14,9 +15,11 @@
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QXmlStreamReader>
 
 #include <algorithm>
 #include <cmath>
@@ -76,28 +79,96 @@ PackageManager::PackageManager(QObject *parent)
 
 QString PackageManager::aurHelper()
 {
+    if (native() != Distro::Arch)
+        return {};
     for (const char *helper : {"yay", "paru"})
         if (!QStandardPaths::findExecutable(QLatin1String(helper)).isEmpty())
             return QLatin1String(helper);
     return {};
 }
 
+Distro::Family PackageManager::native()
+{
+    const Distro &distro = Distro::current();
+    if (distro.packageTool().isEmpty() || QStandardPaths::findExecutable(distro.packageTool()).isEmpty())
+        return Distro::Unknown;
+    return distro.family;
+}
+
+QString PackageManager::sourcesText()
+{
+    QStringList sources;
+    if (native() != Distro::Unknown)
+        sources << Distro::current().packageTool();
+    if (!aurHelper().isEmpty())
+        sources << tr("the AUR");
+    if (!QStandardPaths::findExecutable(QStringLiteral("flatpak")).isEmpty())
+        sources << tr("Flathub");
+    if (sources.isEmpty())
+        return tr("packages");
+    if (sources.size() == 1)
+        return sources.first();
+    const QString last = sources.takeLast();
+    return tr("%1 and %2").arg(sources.join(QStringLiteral(", ")), last);
+}
+
+QStringList PackageManager::installedCommand(Distro::Family family)
+{
+    switch (family) {
+    case Distro::Arch:
+        return {QStringLiteral("pacman"), QStringLiteral("-Q")};
+    case Distro::Debian:
+        return {QStringLiteral("dpkg-query"), QStringLiteral("-W"), QStringLiteral("-f=${db:Status-Abbrev}\t${Package}\t${Version}\n")};
+    case Distro::Fedora:
+    case Distro::Suse:
+        return {QStringLiteral("rpm"), QStringLiteral("-qa"), QStringLiteral("--qf"), QStringLiteral("%{NAME}\t%{VERSION}-%{RELEASE}\n")};
+    case Distro::Unknown:
+        break;
+    }
+    return {};
+}
+
+QHash<QString, QString> PackageManager::parseInstalled(Distro::Family family, const QString &output)
+{
+    QHash<QString, QString> out;
+    for (const QString &line : output.split(u'\n', Qt::SkipEmptyParts)) {
+        if (family == Distro::Arch) {
+            out.insert(line.section(u' ', 0, 0), line.section(u' ', 1, 1));
+        } else if (family == Distro::Debian) {
+            // "ii \tname\tversion"; other states (removed, config files left) aren't installed.
+            const QStringList f = line.split(u'\t');
+            if (f.size() >= 3 && f.at(0).startsWith(QLatin1String("ii")))
+                out.insert(f.at(1), f.at(2));
+        } else {
+            const QStringList f = line.split(u'\t');
+            if (f.size() >= 2)
+                out.insert(f.at(0), f.at(1));
+        }
+    }
+    return out;
+}
+
 void PackageManager::refreshInstalled()
 {
     // Both run in the background; results replace the old lists when in.
-    auto *pacman = new QProcess(this);
-    connect(pacman, &QProcess::finished, this, [this, pacman] {
-        pacman->deleteLater();
-        QHash<QString, QString> fresh;
-        for (auto it = m_installed.cbegin(); it != m_installed.cend(); ++it)
-            if (it.key().startsWith(QLatin1String("f:")))
-                fresh.insert(it.key(), it.value());
-        for (const QString &line : QString::fromUtf8(pacman->readAllStandardOutput()).split(u'\n', Qt::SkipEmptyParts))
-            fresh.insert(QStringLiteral("p:") + line.section(u' ', 0, 0), line.section(u' ', 1, 1));
-        m_installed = fresh;
-        Q_EMIT jobsChanged();
-    });
-    pacman->start(QStringLiteral("pacman"), {QStringLiteral("-Q")});
+    const Distro::Family family = native();
+    const QStringList command = installedCommand(family);
+    if (!command.isEmpty()) {
+        auto *proc = new QProcess(this);
+        connect(proc, &QProcess::finished, this, [this, proc, family] {
+            proc->deleteLater();
+            QHash<QString, QString> fresh;
+            for (auto it = m_installed.cbegin(); it != m_installed.cend(); ++it)
+                if (it.key().startsWith(QLatin1String("f:")))
+                    fresh.insert(it.key(), it.value());
+            const QHash<QString, QString> native = parseInstalled(family, QString::fromUtf8(proc->readAllStandardOutput()));
+            for (auto it = native.cbegin(); it != native.cend(); ++it)
+                fresh.insert(QStringLiteral("p:") + it.key(), it.value());
+            m_installed = fresh;
+            Q_EMIT jobsChanged();
+        });
+        proc->start(command.first(), command.mid(1));
+    }
     if (QStandardPaths::findExecutable(QStringLiteral("flatpak")).isEmpty())
         return;
     auto *flatpak = new QProcess(this);
@@ -116,7 +187,64 @@ QString PackageManager::installedVersion(Origin origin, const QString &name) con
     return m_installed.value((origin == Flatpak ? QStringLiteral("f:") : QStringLiteral("p:")) + name);
 }
 
-QStringList PackageManager::commandFor(Task task, const Package &p, const QString &aurHelper)
+namespace
+{
+
+// The distribution's own commands for one repository package (Remove or
+// Install), and the system upgrade that starts Upgrade All, as shell text.
+QStringList nativeCommand(PackageManager::Task task, const QString &name, const Distro &distro)
+{
+    if (distro.packageTool().isEmpty()) // unknown, or image-based
+        return {};
+    const bool remove = task == PackageManager::Task::Remove;
+    const QString pkexec = QStringLiteral("pkexec");
+    switch (distro.family) {
+    case Distro::Arch:
+        // A repository package alone: never "-Sy", which would leave the
+        // system half upgraded; updates of these go through Upgrade All.
+        return remove ? QStringList{pkexec, QStringLiteral("pacman"), QStringLiteral("-Rns"), QStringLiteral("--noconfirm"), name}
+                      : QStringList{pkexec, QStringLiteral("pacman"), QStringLiteral("-S"), QStringLiteral("--noconfirm"), QStringLiteral("--needed"), name};
+    case Distro::Debian:
+        // pkexec clears the environment, so env passes the frontend; changed
+        // configuration files keep the local version instead of asking.
+        return {pkexec, QStringLiteral("env"), QStringLiteral("DEBIAN_FRONTEND=noninteractive"), QStringLiteral("apt-get"),
+                remove ? QStringLiteral("remove") : QStringLiteral("install"), QStringLiteral("-y"),
+                QStringLiteral("-o"), QStringLiteral("Dpkg::Options::=--force-confold"), name};
+    case Distro::Fedora:
+        return {pkexec, QStringLiteral("dnf"), remove ? QStringLiteral("remove") : QStringLiteral("install"), QStringLiteral("-y"), name};
+    case Distro::Suse:
+        return remove ? QStringList{pkexec, QStringLiteral("zypper"), QStringLiteral("--non-interactive"), QStringLiteral("remove"), name}
+                      : QStringList{pkexec, QStringLiteral("zypper"), QStringLiteral("--non-interactive"), QStringLiteral("install"),
+                                    QStringLiteral("--auto-agree-with-licenses"), name};
+    case Distro::Unknown:
+        break;
+    }
+    return {};
+}
+
+QString systemUpgrade(const Distro &distro)
+{
+    switch (distro.family) {
+    case Distro::Arch:
+        return QStringLiteral("pkexec pacman -Syu --noconfirm");
+    case Distro::Debian:
+        return QStringLiteral("pkexec env DEBIAN_FRONTEND=noninteractive sh -c "
+                              "'apt-get update && apt-get -y -o Dpkg::Options::=--force-confold full-upgrade'");
+    case Distro::Fedora:
+        return QStringLiteral("pkexec dnf upgrade -y --refresh");
+    case Distro::Suse:
+        // Tumbleweed moves forward with dup; Leap updates within its release.
+        return distro.rolling ? QStringLiteral("pkexec zypper --non-interactive dup --auto-agree-with-licenses")
+                              : QStringLiteral("pkexec zypper --non-interactive update --auto-agree-with-licenses");
+    case Distro::Unknown:
+        break;
+    }
+    return {};
+}
+
+} // namespace
+
+QStringList PackageManager::commandFor(Task task, const Package &p, const QString &aurHelper, const Distro &distro)
 {
     // AUR helpers build as the user and ask for root (through pkexec) only
     // to install; answers are given up front so nothing waits for a terminal.
@@ -135,20 +263,22 @@ QStringList PackageManager::commandFor(Task task, const Package &p, const QStrin
                                          : QStringList{QStringLiteral("flatpak"), QStringLiteral("update"), QStringLiteral("-y"),
                                                        QStringLiteral("--noninteractive"), p.name};
         if (p.origin == Aur)
-            return QStringList{aurHelper, QStringLiteral("-S")} + aurFlags + QStringList{p.name};
-        // A repository package alone: never "-Sy", which would leave the
-        // system half upgraded; updates of these go through Upgrade All.
-        return {QStringLiteral("pkexec"), QStringLiteral("pacman"), QStringLiteral("-S"), QStringLiteral("--noconfirm"), QStringLiteral("--needed"), p.name};
+            return aurHelper.isEmpty() ? QStringList() : QStringList{aurHelper, QStringLiteral("-S")} + aurFlags + QStringList{p.name};
+        return nativeCommand(Task::Install, p.name, distro);
     case Task::Remove:
         if (p.origin == Flatpak)
             return {QStringLiteral("flatpak"), QStringLiteral("uninstall"), QStringLiteral("-y"), QStringLiteral("--noninteractive"), p.name};
-        return {QStringLiteral("pkexec"), QStringLiteral("pacman"), QStringLiteral("-Rns"), QStringLiteral("--noconfirm"), p.name};
+        return nativeCommand(Task::Remove, p.name, distro); // AUR packages too: pacman removes them
     case Task::UpgradeAll: {
-        QStringList steps{QStringLiteral("pkexec pacman -Syu --noconfirm")};
+        QStringList steps;
+        if (const QString upgrade = distro.packageTool().isEmpty() ? QString() : systemUpgrade(distro); !upgrade.isEmpty())
+            steps << upgrade;
         if (!aurHelper.isEmpty())
             steps << aurHelper + QStringLiteral(" -Sua ") + aurFlags.join(u' ');
         if (!QStandardPaths::findExecutable(QStringLiteral("flatpak")).isEmpty())
             steps << QStringLiteral("flatpak update -y --noninteractive");
+        if (steps.isEmpty())
+            return {};
         return {QStringLiteral("sh"), QStringLiteral("-c"), steps.join(QStringLiteral(" && "))};
     }
     }
@@ -193,6 +323,18 @@ void PackageManager::startNext()
     m_current = &*next;
     m_current->running = true;
     const QStringList argv = commandFor(m_current->task, m_current->package, aurHelper());
+    if (argv.isEmpty()) {
+        m_current->output = tr("No package manager here can do this.");
+        m_current->running = false;
+        m_current->finished = true;
+        m_current->failed = true;
+        const Job done = *m_current;
+        m_current = nullptr;
+        notifyDone(done);
+        Q_EMIT jobsChanged();
+        startNext();
+        return;
+    }
     m_current->output = QStringLiteral("$ ") + argv.join(u' ') + u'\n';
     const int id = m_current->id;
     m_process = new QProcess(this);
@@ -260,6 +402,140 @@ QList<PackageManager::Package> PackageManager::parsePacmanSearch(const QString &
         // first one listed, so that is the one to show.
         if (std::none_of(out.cbegin(), out.cend(), [&](const Package &o) { return o.name == p.name; }))
             out << p;
+    }
+    return out;
+}
+
+QStringList PackageManager::searchCommand(Distro::Family family, const QString &term)
+{
+    const QStringList words = term.split(u' ', Qt::SkipEmptyParts);
+    switch (family) {
+    case Distro::Arch:
+        return QStringList{QStringLiteral("pacman"), QStringLiteral("-Ss"), QStringLiteral("--")} + words;
+    case Distro::Debian:
+        return QStringList{QStringLiteral("apt-cache"), QStringLiteral("search"), QStringLiteral("--")} + words;
+    case Distro::Fedora:
+        return QStringList{QStringLiteral("dnf"), QStringLiteral("search"), QStringLiteral("--quiet"), QStringLiteral("--")} + words;
+    case Distro::Suse:
+        // Without refreshing: searching must not wait for (or need) root.
+        return QStringList{QStringLiteral("zypper"), QStringLiteral("--xmlout"), QStringLiteral("--non-interactive"), QStringLiteral("--no-refresh"),
+                           QStringLiteral("search"), QStringLiteral("--type"), QStringLiteral("package")}
+            + words;
+    case Distro::Unknown:
+        break;
+    }
+    return {};
+}
+
+QList<PackageManager::Package> PackageManager::parseSearch(Distro::Family family, const QString &output)
+{
+    QList<Package> out;
+    auto add = [&out](const QString &name, const QString &description) {
+        if (name.isEmpty() || std::any_of(out.cbegin(), out.cend(), [&](const Package &o) { return o.name == name; }))
+            return;
+        Package p;
+        p.origin = Repo;
+        p.name = p.title = name;
+        p.description = description;
+        out << p;
+    };
+    switch (family) {
+    case Distro::Arch:
+        return parsePacmanSearch(output);
+    case Distro::Debian:
+        // "name - description"
+        for (const QString &line : output.split(u'\n', Qt::SkipEmptyParts))
+            if (const qsizetype dash = line.indexOf(QLatin1String(" - ")); dash > 0)
+                add(line.left(dash).trimmed(), line.mid(dash + 3).trimmed());
+        break;
+    case Distro::Fedora: {
+        // dnf 4: "name.arch : summary" under "=== Name Matched: … ===";
+        // dnf 5: " name.arch\tsummary" under "Matched fields: …". The same
+        // name for several architectures is shown once.
+        static const QRegularExpression row(QStringLiteral(R"(^\s*(\S+)\.(x86_64|aarch64|i686|noarch|ppc64le|s390x|armv7hl)\s*(?::|\t)\s*(.*)$)"));
+        for (const QString &line : output.split(u'\n', Qt::SkipEmptyParts))
+            if (const QRegularExpressionMatch m = row.match(line); m.hasMatch())
+                add(m.captured(1), m.captured(3).trimmed());
+        break;
+    }
+    case Distro::Suse: {
+        // <solvable status="installed" name="firefox" summary="…" kind="package"/>
+        QXmlStreamReader xml(output);
+        while (!xml.atEnd()) {
+            if (xml.readNext() == QXmlStreamReader::StartElement && xml.name() == QLatin1String("solvable")) {
+                const QXmlStreamAttributes a = xml.attributes();
+                if (a.value(QLatin1String("kind")).isEmpty() || a.value(QLatin1String("kind")) == QLatin1String("package"))
+                    add(a.value(QLatin1String("name")).toString(), a.value(QLatin1String("summary")).toString());
+            }
+        }
+        break;
+    }
+    case Distro::Unknown:
+        break;
+    }
+    return out;
+}
+
+QStringList PackageManager::updatesCommand(Distro::Family family)
+{
+    // All read the package lists as they are, without root.
+    switch (family) {
+    case Distro::Arch:
+        return {QStringLiteral("checkupdates")}; // pacman-contrib: a copy of the database, so nothing is half refreshed
+    case Distro::Debian:
+        return {QStringLiteral("apt"), QStringLiteral("list"), QStringLiteral("--upgradable")};
+    case Distro::Fedora:
+        return {QStringLiteral("dnf"), QStringLiteral("check-update"), QStringLiteral("--quiet")};
+    case Distro::Suse:
+        return {QStringLiteral("zypper"), QStringLiteral("--non-interactive"), QStringLiteral("--no-refresh"), QStringLiteral("list-updates")};
+    case Distro::Unknown:
+        break;
+    }
+    return {};
+}
+
+QList<PackageManager::Package> PackageManager::parseUpdates(Distro::Family family, const QString &output)
+{
+    QList<Package> out;
+    auto add = [&out](const QString &name, const QString &installed, const QString &version) {
+        if (name.isEmpty() || std::any_of(out.cbegin(), out.cend(), [&](const Package &o) { return o.name == name; }))
+            return;
+        Package p;
+        p.origin = Repo;
+        p.name = p.title = name;
+        p.installedVersion = installed; // empty: looked up in the installed list
+        p.version = version;
+        out << p;
+    };
+    for (const QString &line : output.split(u'\n', Qt::SkipEmptyParts)) {
+        const QStringList f = line.split(u' ', Qt::SkipEmptyParts);
+        switch (family) {
+        case Distro::Arch:
+            // "name 1.0-1 -> 1.1-1"
+            if (f.size() >= 4 && f.at(2) == QLatin1String("->"))
+                add(f.at(0), f.at(1), f.at(3));
+            break;
+        case Distro::Debian:
+            // "name/suite 1.1 amd64 [upgradable from: 1.0]"
+            if (f.size() >= 2 && f.at(0).contains(u'/') && line.contains(QLatin1String("[upgradable from: ")))
+                add(f.at(0).section(u'/', 0, 0), line.section(QLatin1String("[upgradable from: "), 1).chopped(1).trimmed(), f.at(1));
+            break;
+        case Distro::Fedora:
+            // "name.arch  1.1-1.fc41  updates"; "Obsoleting packages" and
+            // security notes have other shapes.
+            if (f.size() == 3 && f.at(0).contains(u'.') && !line.startsWith(u' ') && f.at(1).contains(u'-'))
+                add(f.at(0).section(u'.', 0, -2), QString(), f.at(1));
+            break;
+        case Distro::Suse: {
+            // "v | Repo | name | 1.0 | 1.1 | x86_64", after a heading row.
+            const QStringList c = line.split(u'|');
+            if (c.size() >= 5 && c.at(0).trimmed() == QLatin1String("v"))
+                add(c.at(2).trimmed(), c.at(3).trimmed(), c.at(4).trimmed());
+            break;
+        }
+        case Distro::Unknown:
+            break;
+        }
     }
     return out;
 }
@@ -353,7 +629,7 @@ void PackageSource::search()
     const QString term = m_query;
     if (term.isEmpty())
         return;
-    for (QProcess *p : {m_pacman.data(), m_flatpak.data()})
+    for (QProcess *p : {m_native.data(), m_flatpak.data()})
         if (p) {
             p->disconnect(this);
             p->kill();
@@ -364,16 +640,20 @@ void PackageSource::search()
     m_aur.clear();
     m_flat.clear();
 
-    m_pacman = new QProcess(this);
-    connect(m_pacman, &QProcess::finished, this, [this, term, proc = m_pacman.data()] {
-        proc->deleteLater();
-        if (term == m_query) {
-            m_repo = PackageManager::parsePacmanSearch(QString::fromUtf8(proc->readAllStandardOutput()));
-            publish();
-        }
-    });
-    m_pacman->start(QStringLiteral("pacman"), QStringList{QStringLiteral("-Ss"), QStringLiteral("--")} + term.split(u' ', Qt::SkipEmptyParts));
-    QTimer::singleShot(SearchTimeout, m_pacman, [p = m_pacman] { p->kill(); });
+    const Distro::Family family = PackageManager::native();
+    if (const QStringList command = PackageManager::searchCommand(family, term); !command.isEmpty()) {
+        m_native = new QProcess(this);
+        connect(m_native, &QProcess::finished, this, [this, term, family, proc = m_native.data()] {
+            proc->deleteLater();
+            if (term == m_query) {
+                m_repo = PackageManager::parseSearch(family, QString::fromUtf8(proc->readAllStandardOutput()));
+                publish();
+            }
+        });
+        m_native->start(command.first(), command.mid(1));
+        // dnf loads its repository metadata first, which takes longer.
+        QTimer::singleShot(family == Distro::Fedora ? 3 * SearchTimeout : SearchTimeout, m_native, [p = m_native] { p->kill(); });
+    }
 
     if (!QStandardPaths::findExecutable(QStringLiteral("flatpak")).isEmpty()) {
         m_flatpak = new QProcess(this);
@@ -411,8 +691,8 @@ void PackageSource::checkUpdates()
     m_updatesAt = QDateTime::currentDateTime();
     m_updates.clear();
     m_updateKeys.clear();
-    // "name 1.0-1 -> 1.1-1" from checkupdates (repositories, without touching
-    // the system's package database) and the AUR helper; Flatpak's own list.
+    // The distribution's list (parseUpdates), "name 1.0-1 -> 1.1-1" from the
+    // AUR helper, and Flatpak's own list.
     auto parseArrows = [](const QString &out, PackageManager::Origin origin) {
         QList<PackageManager::Package> list;
         for (const QString &line : out.split(u'\n', Qt::SkipEmptyParts)) {
@@ -433,6 +713,10 @@ void PackageSource::checkUpdates()
         if (QStandardPaths::findExecutable(program).isEmpty())
             return;
         auto *proc = new QProcess(this);
+        // Untranslated output: apt's "[upgradable from: …]" is parsed.
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+        proc->setProcessEnvironment(env);
         connect(proc, &QProcess::finished, this, [this, proc, done] {
             proc->deleteLater();
             done(QString::fromUtf8(proc->readAllStandardOutput()));
@@ -443,7 +727,9 @@ void PackageSource::checkUpdates()
         proc->start(program, args);
         QTimer::singleShot(60000, proc, [proc] { proc->kill(); });
     };
-    start(QStringLiteral("checkupdates"), {}, [this, parseArrows](const QString &out) { m_updates << parseArrows(out, PackageManager::Repo); });
+    const Distro::Family family = PackageManager::native();
+    if (const QStringList command = PackageManager::updatesCommand(family); !command.isEmpty())
+        start(command.first(), command.mid(1), [this, family](const QString &out) { m_updates << PackageManager::parseUpdates(family, out); });
     if (const QString helper = PackageManager::aurHelper(); !helper.isEmpty())
         start(helper, {QStringLiteral("-Qua")}, [this, parseArrows](const QString &out) { m_updates << parseArrows(out, PackageManager::Aur); });
     start(QStringLiteral("flatpak"), {QStringLiteral("remote-ls"), QStringLiteral("--updates"), QStringLiteral("--app"), QStringLiteral("--columns=name,application,version")},
@@ -485,7 +771,10 @@ Item PackageSource::itemFor(const PackageManager::Package &package) const
                                                                                                : QStringLiteral("package-x-generic"),
                                                            QIcon::fromTheme(QStringLiteral("package-x-generic"))));
     // Origin and state on the right: "extra · 1.2-1", "AUR · ★ 812", "Installed".
-    QString where = p.origin == PackageManager::Aur ? tr("AUR") : p.origin == PackageManager::Flatpak ? tr("Flathub") : p.repo;
+    QString where = p.origin == PackageManager::Aur       ? tr("AUR")
+        : p.origin == PackageManager::Flatpak             ? tr("Flathub")
+        : p.repo.isEmpty()                                ? Distro::current().name
+                                                          : p.repo;
     if (p.origin == PackageManager::Aur && p.votes >= 0)
         where += QStringLiteral(" · ★ %1").arg(p.votes);
     if (job && job->running)
@@ -507,7 +796,9 @@ Item PackageSource::itemFor(const PackageManager::Package &package) const
         QStringList details{item.title};
         if (!p.description.isEmpty())
             details << p.description << QString();
-        details << tr("Source: %1").arg(originName(p.origin) + (p.origin == PackageManager::Repo ? QStringLiteral(" (%1)").arg(p.repo) : QString()));
+        details << tr("Source: %1").arg(originName(p.origin)
+                                        + (p.origin == PackageManager::Repo ? QStringLiteral(" (%1)").arg(p.repo.isEmpty() ? Distro::current().name : p.repo)
+                                                                            : QString()));
         details << tr("Name: %1").arg(p.name);
         if (!p.version.isEmpty())
             details << tr("Version: %1").arg(p.version);
@@ -541,12 +832,9 @@ Item PackageSource::itemFor(const PackageManager::Package &package) const
         item.actions << Action{tr("Update"), {}, {}, task(PackageManager::Task::Update), true};
     } else {
         // Installed: open it if it is an app; removing is one key away.
-        const KService::List apps = KApplicationTrader::query([&](const KService::Ptr &s) {
-            return s->desktopEntryName() == p.name.toLower() || s->exec().section(u' ', 0, 0) == p.name;
-        });
-        if (!apps.isEmpty()) {
-            const QString storageId = apps.first()->storageId();
-            item.actions << Action{tr("Open %1").arg(apps.first()->name()), {}, {}, [l, storageId] { l->launchApp(storageId); }};
+        if (const KService::Ptr app = AppIndex::byPackage(p.name)) {
+            const QString storageId = app->storageId();
+            item.actions << Action{tr("Open %1").arg(app->name()), {}, {}, [l, storageId] { l->launchApp(storageId); }};
         } else {
             item.actions << Action{tr("Reinstall"), {}, {}, task(PackageManager::Task::Install), true};
         }
@@ -559,7 +847,7 @@ Item PackageSource::itemFor(const PackageManager::Package &package) const
     else if (p.origin == PackageManager::Flatpak)
         page = QUrl(QStringLiteral("https://flathub.org/apps/") + p.name);
     else
-        page = QUrl(QStringLiteral("https://archlinux.org/packages/?q=") + p.name);
+        page = Distro::current().packagePage(p.name);
     item.actions << Action{tr("Open Package Page"), QStringLiteral("internet-web-browser"), QKeySequence(Qt::CTRL | Qt::Key_O),
                            [page] { (new KIO::OpenUrlJob(page))->start(); }};
     const QString name = p.name;
@@ -583,19 +871,21 @@ void PackageSource::publish()
             all.kind = tr("Running");
         } else if (m_updates.isEmpty()) {
             all.title = m_updatesAt.secsTo(QDateTime::currentDateTime()) < 3 ? tr("Checking for updates…") : tr("Everything is up to date");
-            all.subtitle = tr("Type to search pacman, the AUR and Flathub");
+            all.subtitle = tr("Type to search %1").arg(PackageManager::sourcesText());
         } else {
             all.title = tr("Upgrade All");
-            all.subtitle = tr("%1 updates: repositories, AUR and Flatpak").arg(m_updates.size());
+            all.subtitle = tr("%1 updates from %2").arg(m_updates.size()).arg(PackageManager::sourcesText());
         }
         if (upgrade) {
             all.previewText = upgrade->output;
             all.monospace = true;
         } else {
             QStringList lines;
-            for (const PackageManager::Package &p : std::as_const(m_updates))
-                lines << (p.installedVersion == QLatin1String("installed") ? QStringLiteral("%1  → %2").arg(p.title, p.version)
-                                                                           : QStringLiteral("%1  %2 → %3").arg(p.title, p.installedVersion, p.version));
+            for (const PackageManager::Package &p : std::as_const(m_updates)) {
+                const QString from = p.installedVersion.isEmpty() ? manager->installedVersion(p.origin, p.name) : p.installedVersion;
+                lines << (from.isEmpty() || from == QLatin1String("installed") ? QStringLiteral("%1  → %2").arg(p.title, p.version)
+                                                                               : QStringLiteral("%1  %2 → %3").arg(p.title, from, p.version));
+            }
             all.previewText = lines.join(u'\n');
             all.monospace = true;
         }
@@ -611,18 +901,22 @@ void PackageSource::publish()
     }
     // Search: the best name matches first, the repositories ahead of the
     // AUR and Flathub when equal.
+    // Each origin's best matches (apt lists every match alphabetically, so
+    // they are scored before the list is cut).
     auto add = [&](const QList<PackageManager::Package> &list, qreal bias) {
-        int n = 0;
+        QList<std::pair<qreal, const PackageManager::Package *>> scored;
         for (const PackageManager::Package &p : list) {
-            if (n++ == MaxPerOrigin)
-                break;
-            Item item = itemFor(p);
             qreal score = std::max(fuzzyScore(m_query, p.name), fuzzyScore(m_query, p.title));
             if (p.name.compare(m_query, Qt::CaseInsensitive) == 0 || p.title.compare(m_query, Qt::CaseInsensitive) == 0)
                 score += 60;
             if (p.votes > 0)
                 score += std::log10(double(p.votes) + 1) * 3;
-            item.score = std::max<qreal>(score, 1) + bias;
+            scored.append({std::max<qreal>(score, 1) + bias, &p});
+        }
+        std::stable_sort(scored.begin(), scored.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+        for (qsizetype i = 0; i < std::min<qsizetype>(scored.size(), MaxPerOrigin); ++i) {
+            Item item = itemFor(*scored.at(i).second);
+            item.score = scored.at(i).first;
             items << item;
         }
     };
@@ -632,7 +926,7 @@ void PackageSource::publish()
     std::stable_sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.score > b.score; });
     if (items.isEmpty()) {
         Item searching;
-        searching.title = m_delay.isActive() || m_pacman || m_flatpak || m_aurReply ? tr("Searching…") : tr("No packages found");
+        searching.title = m_delay.isActive() || m_native || m_flatpak || m_aurReply ? tr("Searching…") : tr("No packages found");
         searching.icon = QIcon::fromTheme(QStringLiteral("package-x-generic"));
         items << searching;
     }
@@ -652,7 +946,7 @@ void PackageRootSource::query(const QString &text)
             Item item;
             item.id = QStringLiteral("lumen:packages-for");
             item.title = tr("Search Packages for “%1”").arg(term);
-            item.subtitle = tr("pacman, the AUR and Flathub");
+            item.subtitle = PackageManager::sourcesText();
             item.kind = tr("Packages");
             item.icon = QIcon::fromTheme(QStringLiteral("system-software-install"));
             item.score = 118;

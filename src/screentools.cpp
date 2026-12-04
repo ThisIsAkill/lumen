@@ -1,5 +1,6 @@
 #include "screentools.h"
 #include "clipboardhistory.h"
+#include "distro.h"
 #include "fuzzy.h"
 #include "launcher.h"
 
@@ -105,8 +106,14 @@ void ScreenTools::copyTextFromScreen()
     const QStringList installed = ocrLanguages();
     for (const QString &lang : wanted.split(u'+')) {
         if (!installed.contains(lang)) {
-            launcher()->notify(installed.isEmpty() ? tr("Needs tesseract: sudo pacman -S tesseract tesseract-data-eng")
-                                                   : tr("Needs the %1 language data: sudo pacman -S tesseract-data-%1").arg(lang));
+            const Distro &distro = Distro::current();
+            const QStringList data = distro.ocrPackages(lang, false);
+            if (installed.isEmpty())
+                launcher()->notify(tr("Needs Tesseract: %1").arg(distro.installHint(distro.ocrPackages(lang))));
+            else if (data.isEmpty())
+                launcher()->notify(tr("Needs Tesseract's %1 language data").arg(lang));
+            else
+                launcher()->notify(tr("Needs the %1 language data: %2").arg(lang, distro.installHint(data)));
             return;
         }
     }

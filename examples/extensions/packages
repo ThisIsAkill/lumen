@@ -1,12 +1,47 @@
 #!/usr/bin/env python3
-"""Lumen extension: search installed packages (Arch: pacman). Keyword: pkg
+"""Lumen extension: search installed packages (pacman, dpkg or rpm, whichever
+the system uses). Keyword: pkg
 
 Copy into ~/.config/lumen/extensions/ and make it executable. Lumen runs
 `packages info` once and `packages search TEXT` while you type "pkg TEXT".
 """
 import json
+import os
+import shutil
 import subprocess
 import sys
+
+
+def installed():
+    """(name, version, description) for every installed package."""
+    if shutil.which("pacman"):
+        # The field names are translated unless the locale is C.
+        out = subprocess.run(["pacman", "-Qi"], capture_output=True, text=True,
+                             env={**os.environ, "LC_ALL": "C"}).stdout
+        fields = {}
+        for line in out.splitlines() + [""]:
+            if not line.strip():
+                if "Name" in fields:
+                    yield fields["Name"], fields.get("Version", ""), fields.get("Description", "")
+                fields = {}
+            elif " : " in line and not line.startswith(" "):
+                key, value = line.split(" : ", 1)
+                fields[key.strip()] = value.strip()
+    elif shutil.which("dpkg-query"):
+        out = subprocess.run(["dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Package}\t${Version}\t${binary:Summary}\n"],
+                             capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 4 and parts[0].startswith("ii"):
+                yield parts[1], parts[2], parts[3]
+    elif shutil.which("rpm"):
+        out = subprocess.run(["rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{SUMMARY}\n"],
+                             capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3:
+                yield tuple(parts)
+
 
 if len(sys.argv) < 2:
     sys.exit(1)
@@ -16,12 +51,12 @@ if sys.argv[1] == "info":
                       "description": "Search the packages installed on this system",
                       "icon": "package-x-generic"}))
 elif sys.argv[1] == "search":
-    terms = sys.argv[2].split() if len(sys.argv) > 2 else []
-    out = subprocess.run(["pacman", "-Qs", *terms], capture_output=True, text=True).stdout.splitlines()
+    terms = [t.lower() for t in sys.argv[2].split()] if len(sys.argv) > 2 else []
     results = []
-    # pacman prints "local/name version" followed by an indented description.
-    for header, description in zip(out[0::2], out[1::2]):
-        name, version = header.split("/", 1)[1].split(" ", 1)[0], header.split(" ")[1]
-        results.append({"title": name, "subtitle": f"{version} · {description.strip()}",
-                        "icon": "package-x-generic", "copy": name})
+    for name, version, description in installed():
+        text = f"{name} {description}".lower()
+        if all(t in text for t in terms):
+            results.append({"title": name, "subtitle": f"{version} · {description}",
+                            "icon": "package-x-generic", "copy": name})
+    results.sort(key=lambda r: (not any(r["title"].lower().startswith(t) for t in terms), r["title"]))
     print(json.dumps(results[:50]))

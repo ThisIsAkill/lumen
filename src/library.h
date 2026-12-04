@@ -7,6 +7,7 @@
 #include <QFileSystemWatcher>
 #include <QJsonArray>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QUrl>
 
@@ -101,6 +102,13 @@ public:
     QList<WindowArrangement> arrangements() const { return m_arrangements; }
     void setArrangements(const QList<WindowArrangement> &arrangements);
     void setFallbacks(const QStringList &ids);
+    // Results turned off in Settings → Extensions, by id ("lumen:emoji",
+    // "link:Google", "app:firefox.desktop"…): they are left out of the
+    // search results and the start screen.
+    QSet<QString> disabled() const { return m_disabled; }
+    bool isDisabled(const QString &id) const { return m_disabled.contains(id); }
+    void setDisabled(const QSet<QString> &ids);
+    void setDisabled(const QString &id, bool disabled);
 
     // Fills in a snippet's placeholders:
     //  {date} {time} {datetime} {day}: now, or moved with an offset —
@@ -148,5 +156,6 @@ private:
     QList<Favourite> m_favourites;
     QList<Alias> m_aliases;
     QStringList m_fallbacks;
+    QSet<QString> m_disabled;
     QList<WindowArrangement> m_arrangements;
 };
